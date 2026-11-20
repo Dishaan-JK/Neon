@@ -1,0 +1,6 @@
+streamlit>=1.40,<2
+streamlit-webrtc>=0.63,<1
+mediapipe>=0.10.35,<0.11
+av>=12,<17
+numpy>=2,<3
+pyarrow>=20

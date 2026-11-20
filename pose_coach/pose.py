@@ -1,0 +1,183 @@
+"""MediaPipe Pose Landmarker wrapper and OpenCV overlay."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import time
+import urllib.request
+from pathlib import Path
+from threading import Lock
+from typing import Any
+
+import cv2
+import mediapipe as mp
+import numpy as np
+
+MODEL_URL = (
+    "https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
+    "pose_landmarker_lite/float16/1/pose_landmarker_lite.task"
+)
+MODEL_PATH = Path(__file__).resolve().parent.parent / "models" / "pose_landmarker_lite.task"
+
+POSE_CONNECTIONS = (
+    (11, 12), (11, 13), (13, 15), (12, 14), (14, 16),
+    (11, 23), (12, 24), (23, 24), (23, 25), (25, 27), (27, 31),
+    (24, 26), (26, 28), (28, 32), (27, 29), (28, 30), (29, 31), (30, 32),
+    (0, 11), (0, 12),
+)
+
+
+def ensure_model() -> Path:
+    """Download the small official MediaPipe model once if needed."""
+    if MODEL_PATH.is_file() and MODEL_PATH.stat().st_size > 1_000_000:
+        return MODEL_PATH
+    MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+    temporary = MODEL_PATH.with_suffix(".download")
+    try:
+        urllib.request.urlretrieve(MODEL_URL, temporary)
+        if temporary.stat().st_size < 1_000_000:
+            raise RuntimeError("Downloaded pose model is incomplete.")
+        temporary.replace(MODEL_PATH)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+    return MODEL_PATH
+
+
+class PoseDetector:
+    def __init__(self, model_path: Path):
+        base_options = mp.tasks.BaseOptions(model_asset_path=str(model_path))
+        options = mp.tasks.vision.PoseLandmarkerOptions(
+            base_options=base_options,
+            running_mode=mp.tasks.vision.RunningMode.VIDEO,
+            num_poses=1,
+            min_pose_detection_confidence=0.5,
+            min_pose_presence_confidence=0.5,
+            min_tracking_confidence=0.5,
+        )
+        self._landmarker = mp.tasks.vision.PoseLandmarker.create_from_options(options)
+        self._lock = Lock()
+        self._last_timestamp_ms = -1
+
+    def detect(self, rgb_frame: np.ndarray) -> list[Any]:
+        image = mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb_frame))
+        with self._lock:
+            timestamp_ms = time.monotonic_ns() // 1_000_000
+            timestamp_ms = max(timestamp_ms, self._last_timestamp_ms + 1)
+            self._last_timestamp_ms = timestamp_ms
+            result = self._landmarker.detect_for_video(image, timestamp_ms)
+        return result.pose_landmarks[0] if result.pose_landmarks else []
+
+    def close(self) -> None:
+        self._landmarker.close()
+
+
+@dataclass
+class SmoothedLandmark:
+    x: float
+    y: float
+    z: float
+    visibility: float
+    draw_visibility: float
+
+
+class LandmarkSmoother:
+    """EMA smoothing with short landmark hold and jump rejection."""
+
+    def __init__(self, alpha: float = 0.42, max_jump: float = 0.16, hold_frames: int = 4):
+        self.alpha = alpha
+        self.max_jump = max_jump
+        self.hold_frames = hold_frames
+        self.previous: list[SmoothedLandmark | None] = []
+        self.missing_frames: list[int] = []
+
+    def apply(self, landmarks: list[Any]) -> list[SmoothedLandmark]:
+        if len(self.previous) != len(landmarks):
+            self.previous = [None] * len(landmarks)
+            self.missing_frames = [0] * len(landmarks)
+
+        output: list[SmoothedLandmark] = []
+        for index, raw in enumerate(landmarks):
+            confidence = float(getattr(raw, "visibility", 0.0))
+            previous = self.previous[index]
+            if confidence >= 0.25:
+                if previous is None:
+                    smooth = SmoothedLandmark(float(raw.x), float(raw.y), float(raw.z), confidence, confidence)
+                    accepted_confidence = confidence
+                else:
+                    jump = float(np.hypot(float(raw.x) - previous.x, float(raw.y) - previous.y))
+                    # A confident fast wrist can legitimately move quickly; reject
+                    # only large low-confidence jumps caused by pose swaps.
+                    if jump > self.max_jump and confidence < 0.8:
+                        smooth = SmoothedLandmark(previous.x, previous.y, previous.z, 0.0, previous.draw_visibility * 0.72)
+                        accepted_confidence = 0.0
+                    else:
+                        adaptive_alpha = min(0.52, self.alpha + max(0.0, confidence - 0.65) * 0.28)
+                        smooth = SmoothedLandmark(
+                            adaptive_alpha * float(raw.x) + (1 - adaptive_alpha) * previous.x,
+                            adaptive_alpha * float(raw.y) + (1 - adaptive_alpha) * previous.y,
+                            adaptive_alpha * float(raw.z) + (1 - adaptive_alpha) * previous.z,
+                            confidence,
+                            confidence,
+                        )
+                        accepted_confidence = confidence
+                self.missing_frames[index] = 0
+                self.previous[index] = smooth
+                output.append(SmoothedLandmark(smooth.x, smooth.y, smooth.z, accepted_confidence, smooth.draw_visibility))
+            else:
+                self.missing_frames[index] += 1
+                if previous is not None and self.missing_frames[index] <= self.hold_frames:
+                    draw_confidence = previous.draw_visibility * (0.72 ** self.missing_frames[index])
+                    held = SmoothedLandmark(previous.x, previous.y, previous.z, confidence, draw_confidence)
+                    output.append(held)
+                    self.previous[index] = held
+                else:
+                    output.append(SmoothedLandmark(float(raw.x), float(raw.y), float(raw.z), confidence, confidence))
+                    self.previous[index] = None
+        return output
+
+
+def draw_pose(frame: np.ndarray, landmarks: list[Any]) -> np.ndarray:
+    height, width = frame.shape[:2]
+    points: dict[int, tuple[int, int]] = {}
+    for index, lm in enumerate(landmarks):
+        if float(getattr(lm, "draw_visibility", getattr(lm, "visibility", 0.0))) >= 0.35:
+            points[index] = (int(lm.x * width), int(lm.y * height))
+    for start, end in POSE_CONNECTIONS:
+        if start in points and end in points:
+            cv2.line(frame, points[start], points[end], (63, 220, 170), 3, cv2.LINE_AA)
+    for point in points.values():
+        cv2.circle(frame, point, 5, (255, 215, 90), -1, cv2.LINE_AA)
+        cv2.circle(frame, point, 7, (18, 27, 36), 1, cv2.LINE_AA)
+    return frame
+
+
+def draw_status(
+    frame: np.ndarray,
+    phase: str,
+    reps: int,
+    feedback: list[str],
+    angles: dict[str, float],
+    arm_reps: dict[str, int] | None = None,
+) -> np.ndarray:
+    height, width = frame.shape[:2]
+    panel_height = min(170, max(140, height // 3))
+    overlay = frame.copy()
+    cv2.rectangle(overlay, (0, 0), (width, panel_height), (12, 22, 34), -1)
+    cv2.addWeighted(overlay, 0.82, frame, 0.18, 0, frame)
+    cv2.putText(frame, f"TOTAL  {reps}", (18, 34), cv2.FONT_HERSHEY_SIMPLEX, 0.76, (255, 255, 255), 2, cv2.LINE_AA)
+    cv2.putText(frame, phase.upper()[:22], (width - 205, 34), cv2.FONT_HERSHEY_SIMPLEX, 0.56, (63, 220, 170), 2, cv2.LINE_AA)
+    if arm_reps is not None:
+        cv2.putText(
+            frame,
+            f"LEFT  {arm_reps.get('Left', 0)}        RIGHT  {arm_reps.get('Right', 0)}",
+            (18, 64), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (255, 215, 90), 2, cv2.LINE_AA,
+        )
+    y = 94
+    for message in feedback[:2]:
+        cv2.putText(frame, message[:66], (18, y), cv2.FONT_HERSHEY_SIMPLEX, 0.49, (232, 240, 246), 1, cv2.LINE_AA)
+        y += 22
+    if angles:
+        label = "   ".join(f"{name}: {value:.0f}°" for name, value in angles.items() if np.isfinite(value))
+        cv2.putText(frame, label[:100], (18, panel_height - 9), cv2.FONT_HERSHEY_SIMPLEX, 0.43, (170, 190, 205), 1, cv2.LINE_AA)
+    return frame
