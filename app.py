@@ -47,8 +47,8 @@ with st.sidebar:
         )
     else:
         st.caption(
-            "Sit upright in a side view. Keep your head, shoulders, hips and "
-            "working arm visible; your legs do not need to be in frame."
+            "Sit upright in a side view. Keep your head, shoulders, elbow and "
+            "wrist visible; hips and legs do not need to be in frame."
         )
     st.divider()
     st.subheader("Camera setup")
@@ -64,9 +64,9 @@ with st.sidebar:
         )
     else:
         st.write(
-            "Sit tall with your head above your shoulders and shoulders above "
-            "your hips. Start with the working elbow extended overhead, bend it "
-            "to lower the dumbbell behind your head, then extend it again."
+            "Sit tall with your head above your shoulders. Keep the elbow above "
+            "your head at the start of each rep. Bend it to lower the dumbbell "
+            "behind your head, then extend overhead again."
         )
     st.caption(
         "Joint angles are approximate 2D camera measurements."
@@ -110,7 +110,11 @@ with st.sidebar:
             )
         if exercise != "Squat":
             torso_movement_percent = st.slider(
-                "Allowed torso drift (% of torso length)",
+                (
+                    "Allowed upper-body drift (% of reference length)"
+                    if exercise == SEATED_OVERHEAD_TRICEP_EXTENSION
+                    else "Allowed torso drift (% of torso length)"
+                ),
                 2,
                 30,
                 25,

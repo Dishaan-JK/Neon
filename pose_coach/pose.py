@@ -51,6 +51,11 @@ POSE_CONNECTIONS = (
     (24, 26), (26, 28), (28, 32), (27, 29), (28, 30), (29, 31), (30, 32),
     (0, 11), (0, 12),
 )
+UPPER_BODY_POSE_CONNECTIONS = tuple(
+    (start, end)
+    for start, end in POSE_CONNECTIONS
+    if start < 23 and end < 23
+)
 
 
 def ensure_model() -> Path:
@@ -179,13 +184,23 @@ class LandmarkSmoother:
         return output
 
 
-def draw_pose(frame: np.ndarray, landmarks: list[Any]) -> np.ndarray:
+def draw_pose(
+    frame: np.ndarray,
+    landmarks: list[Any],
+    *,
+    upper_body_only: bool = False,
+) -> np.ndarray:
     height, width = frame.shape[:2]
     points: dict[int, tuple[int, int]] = {}
     for index, lm in enumerate(landmarks):
+        if upper_body_only and index >= 23:
+            continue
         if float(getattr(lm, "draw_visibility", getattr(lm, "visibility", 0.0))) >= 0.35:
             points[index] = (int(lm.x * width), int(lm.y * height))
-    for start, end in POSE_CONNECTIONS:
+    connections = (
+        UPPER_BODY_POSE_CONNECTIONS if upper_body_only else POSE_CONNECTIONS
+    )
+    for start, end in connections:
         if start in points and end in points:
             cv2.line(frame, points[start], points[end], (63, 220, 170), 3, cv2.LINE_AA)
     for point in points.values():

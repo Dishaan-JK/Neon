@@ -24,7 +24,7 @@ The application uses Google's `pose_landmarker_lite/float16/1/pose_landmarker_li
 
 MediaPipe is the positioning software: there is no separate tracker or external positioning service. The exercise logic uses face, shoulder, elbow, wrist/finger, hip, knee, ankle, and foot landmarks. It checks landmark visibility before measuring a joint chain. Joint angles are calculated from aspect-corrected 2D image coordinates; the app does not calibrate camera intrinsics or reconstruct a 3D scene.
 
-Use a clear front or side view for curls and a side-on view for squats and seated overhead tricep extensions. Keep the working shoulder, elbow, and wrist visible for arm exercises; keep the shoulder, hip, knee, and ankle visible for squats. Tricep extensions also require the head, shoulder, hip, and one complete shoulder/elbow/wrist chain; the legs do not need to be in frame. The interface recommends a camera around hip-to-chest height and good lighting. Curl and tricep tracking average visible shoulder/hip pairs for torso angle, anchor torso drift at the hip center, and retain a visible torso side where possible. If one side is occluded, the other visible side can be used. Squat tracking locks one visible side for the full repetition and cancels the partial rep if that side is lost.
+Use a clear front or side view for curls and a side-on view for squats and seated overhead tricep extensions. Keep the working shoulder, elbow, and wrist visible for arm exercises; keep the shoulder, hip, knee, and ankle visible for squats. Tricep extensions require the head, shoulders, and one complete shoulder/elbow/wrist chain; hips and legs do not need to be in frame. The interface recommends a camera around hip-to-chest height and good lighting. Curl tracking averages visible shoulder/hip pairs for torso angle and anchors torso drift at the hip center. Tricep tracking uses the head and shoulder line for its upper-body posture and movement proxy. Squat tracking locks one visible side for the full repetition and cancels the partial rep if that side is lost.
 
 ## Streaming and per-frame processing
 
@@ -53,9 +53,9 @@ MediaPipe's package initialization eagerly touches an optional audio-recording d
 ### Seated overhead dumbbell tricep extension
 
 - The app selects the more visible shoulder/elbow/wrist chain and measures its aspect-corrected elbow angle.
-- Before measuring a rep, the visible face point must be above the shoulder and the shoulder above the hip, with the torso within 35° of vertical. No knee, ankle, or other lower-body landmark is required.
-- A rep starts at an extended elbow angle (default `>= 150°`), passes through a bent angle (default `<= 100°`), and counts on the first return to the extended threshold. Starting at the bent endpoint does not count.
-- The torso must remain within the same hip-drift limit (default 25% of torso length) and tilt-change limit (default 20°) used for curls. These values can be adjusted in **Movement calibration**. A posture, visibility, or torso-stability failure cancels the partial rep.
+- Before measuring a rep, the topmost visible face landmark must be above the shoulders, with the head-to-shoulder axis within 35° of vertical. The selected elbow must be above that visible face-height proxy whenever it reaches the extended angle, including the start and return endpoints. The pose model does not provide a scalp landmark, so this check uses the topmost visible eye, ear, or nose landmark. Hips and lower-body landmarks are not used by this exercise, and its video overlay omits them.
+- A rep starts at an extended elbow angle (default `>= 150°`), passes through a bent angle (default `<= 100°`), and counts on the first return to the extended threshold. Both endpoints must be observed for three consecutive frames; starting at the bent endpoint does not count.
+- The head anchor must remain within the same 25% movement margin and the head-to-shoulder axis within the same 20° tilt-change limit used for curls. The displacement scale is estimated from four times the head-to-shoulder span because hips are excluded. These margins can be adjusted in **Movement calibration**. A posture, visibility, overhead-elbow, or stability failure cancels the partial rep. The elbow-angle endpoints must each persist for three consecutive frames to filter brief pose jitter.
 
 ### Squat
 

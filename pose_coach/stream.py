@@ -8,7 +8,12 @@ import av
 import cv2
 import numpy as np
 
-from .exercises import ExerciseState, ExerciseThresholds, update_exercise
+from .exercises import (
+    SEATED_OVERHEAD_TRICEP_EXTENSION,
+    ExerciseState,
+    ExerciseThresholds,
+    update_exercise,
+)
 from .pose import LandmarkSmoother, PoseDetector, draw_pose, draw_status
 
 
@@ -60,7 +65,14 @@ class WorkoutProcessor:
                     thresholds=self.thresholds,
                     measurement_landmarks=landmarks,
                 )
-                draw_pose(image, stable_landmarks)
+                draw_pose(
+                    image,
+                    stable_landmarks,
+                    upper_body_only=(
+                        self.exercise_state.exercise
+                        == SEATED_OVERHEAD_TRICEP_EXTENSION
+                    ),
+                )
             else:
                 self.landmark_smoother.reset()
                 self.exercise_state.interrupt()

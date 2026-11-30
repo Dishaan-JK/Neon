@@ -49,6 +49,8 @@ ARM_VISIBILITY_GRACE_FRAMES = 4
 TORSO_LEAN_FEEDBACK_ANGLE = 30.0
 TORSO_TILT_MOVEMENT_MARGIN = 20.0
 TRICEP_MAX_TORSO_TILT = 35.0
+TRICEP_ENDPOINT_CONFIRMATION_FRAMES = 3
+TRICEP_REFERENCE_SCALE = 4.0
 SQUAT_MAX_TRUNK_TILT = 55.0
 SQUAT_HEIGHT_ORDER_TOLERANCE = 0.24
 SQUAT_ARM_HEIGHT_TOLERANCE = 0.18
@@ -114,12 +116,16 @@ class CurlArmState:
     torso_origin_tilt: float | None = None
     torso_rejected_this_frame: bool = False
     visibility_miss_frames: int = 0
+    flexed_candidate_frames: int = 0
+    extended_candidate_frames: int = 0
 
     def interrupt(self) -> None:
         """Cancel an incomplete elbow cycle after a lost or invalid pose."""
         self.phase = "Find extension"
         self.endpoint = None
         self.visibility_miss_frames = 0
+        self.flexed_candidate_frames = 0
+        self.extended_candidate_frames = 0
         self.torso_rejected_this_frame = False
         self._clear_cycle()
 
@@ -196,6 +202,8 @@ class CurlArmState:
         flexed_angle: float | None = None,
         extended_angle: float | None = None,
         allow_flexed_start: bool = True,
+        flexed_confirmation_frames: int = 1,
+        extended_confirmation_frames: int = 1,
     ) -> float:
         """Advance an elbow cycle and count on its first high-angle return."""
         self.torso_rejected_this_frame = False
@@ -209,13 +217,25 @@ class CurlArmState:
             if extended_angle is None
             else extended_angle
         )
-        # Use this frame's measured angle for both endpoint decisions and the
-        # displayed readout so a clear flex and extension count immediately.
+        # Use this frame's measured angle for endpoint decisions and the
+        # displayed readout; callers can require stable consecutive frames.
         target = (
             "extended" if raw_angle >= extended_limit
             else "flexed" if raw_angle <= flexed_limit
             else None
         )
+        if target == "flexed":
+            self.flexed_candidate_frames += 1
+            if self.flexed_candidate_frames < max(1, flexed_confirmation_frames):
+                target = None
+        else:
+            self.flexed_candidate_frames = 0
+        if target == "extended":
+            self.extended_candidate_frames += 1
+            if self.extended_candidate_frames < max(1, extended_confirmation_frames):
+                target = None
+        else:
+            self.extended_candidate_frames = 0
 
         if self.endpoint is None:
             if target == "extended":
@@ -522,7 +542,9 @@ def _update_curl(
     state.feedback = feedback[:2] or ["Good form—complete one flex and one extension"]
 
 
-def _visible_landmark_y(landmarks: list[Any], index: int) -> float | None:
+def _visible_landmark_point(
+    landmarks: list[Any], index: int
+) -> tuple[float, float] | None:
     if index >= len(landmarks):
         return None
     landmark = landmarks[index]
@@ -535,40 +557,78 @@ def _visible_landmark_y(landmarks: list[Any], index: int) -> float | None:
         or not math.isfinite(y)
     ):
         return None
-    return y
+    return x, y
+
+
+def _visible_landmark_y(landmarks: list[Any], index: int) -> float | None:
+    point = _visible_landmark_point(landmarks, index)
+    return point[1] if point is not None else None
+
+
+def _visible_head_points(landmarks: list[Any]) -> list[tuple[float, float]]:
+    return [
+        point
+        for index in HEAD_HEIGHT_LANDMARKS
+        if (point := _visible_landmark_point(landmarks, index)) is not None
+    ]
 
 
 def _top_visible_head_y(landmarks: list[Any]) -> float | None:
-    head_points = [
-        y
-        for index in HEAD_HEIGHT_LANDMARKS
-        if (y := _visible_landmark_y(landmarks, index)) is not None
+    head_points = _visible_head_points(landmarks)
+    return min((point[1] for point in head_points), default=None)
+
+
+def _tricep_upper_torso_measure(
+    landmarks: list[Any], aspect_ratio: float
+) -> tuple[tuple[float, float], float, float, float, float, float] | None:
+    """Estimate upper-body stability from head and shoulders only."""
+    head_points = _visible_head_points(landmarks)
+    shoulders = [
+        point
+        for index in (LEFT_SHOULDER, RIGHT_SHOULDER)
+        if (point := _visible_landmark_point(landmarks, index)) is not None
     ]
-    return min(head_points) if head_points else None
+    if not head_points or not shoulders:
+        return None
+
+    head_center = (
+        sum(point[0] for point in head_points) / len(head_points),
+        sum(point[1] for point in head_points) / len(head_points),
+    )
+    shoulder_center = (
+        sum(point[0] for point in shoulders) / len(shoulders),
+        sum(point[1] for point in shoulders) / len(shoulders),
+    )
+    head_to_shoulders = math.hypot(
+        (shoulder_center[0] - head_center[0]) * aspect_ratio,
+        shoulder_center[1] - head_center[1],
+    )
+    torso_tilt = signed_angle_from_vertical_with_aspect(
+        head_center, shoulder_center, aspect_ratio
+    )
+    if head_to_shoulders <= 1e-6 or not math.isfinite(torso_tilt):
+        return None
+    reference_length = head_to_shoulders * TRICEP_REFERENCE_SCALE
+    center = (head_center[0] * aspect_ratio, head_center[1])
+    return (
+        center,
+        reference_length,
+        torso_tilt,
+        min(point[1] for point in head_points),
+        shoulder_center[1],
+        head_to_shoulders,
+    )
 
 
 def _tricep_posture_feedback(
-    state: ExerciseState,
-    landmarks: list[Any],
-    torso_length: float,
+    head_top_y: float,
+    shoulder_y: float,
+    head_to_shoulders: float,
     torso_tilt: float,
 ) -> str | None:
-    """Validate seated upper-body alignment without requiring leg landmarks."""
-    head_y = _top_visible_head_y(landmarks)
-    if head_y is None:
-        return "Keep your head visible above your shoulders"
-    if state.torso_side is None:
-        return "Keep one shoulder and hip visible"
-
-    shoulder_index, hip_index = TORSO_SIDE_CHAINS[state.torso_side]
-    shoulder_y = _visible_landmark_y(landmarks, shoulder_index)
-    hip_y = _visible_landmark_y(landmarks, hip_index)
-    if shoulder_y is None or hip_y is None:
-        return "Keep one shoulder and hip visible"
-    if shoulder_y <= head_y + 0.02 * torso_length:
+    """Validate head-over-shoulders alignment without using hips or legs."""
+    if shoulder_y <= head_top_y + 0.05 * head_to_shoulders:
         return "Keep your head above your shoulders"
-    if hip_y <= shoulder_y + 0.12 * torso_length:
-        return "Sit upright with your shoulders above your hips"
     if abs(torso_tilt) > TRICEP_MAX_TORSO_TILT:
         return "Sit upright and keep your torso steady"
     return None
@@ -603,18 +663,25 @@ def _update_tricep_extension(
         return
 
     arm_state.visibility_miss_frames = 0
-    torso = _torso_measure(state, landmarks, MIN_VISIBILITY, aspect_ratio)
+    torso = _tricep_upper_torso_measure(landmarks, aspect_ratio)
     if torso is None:
         arm_state.interrupt()
         state.angles.clear()
         state.reps = arm_state.reps
         state.phase = "Posture check"
-        state.feedback = ["Keep one shoulder and hip visible"]
+        state.feedback = ["Keep your head and shoulders visible"]
         return
 
-    torso_center, torso_length, torso_tilt = torso
+    (
+        torso_center,
+        torso_length,
+        torso_tilt,
+        head_top_y,
+        shoulder_y,
+        head_to_shoulders,
+    ) = torso
     posture_error = _tricep_posture_feedback(
-        state, landmarks, torso_length, torso_tilt
+        head_top_y, shoulder_y, head_to_shoulders, torso_tilt
     )
     if posture_error is not None:
         arm_state.interrupt()
@@ -638,6 +705,25 @@ def _update_tricep_extension(
         state.feedback = ["Keep your shoulder, elbow and wrist separated"]
         return
 
+    elbow_y = _visible_landmark_y(landmarks, chain[1])
+    if elbow_y is None:
+        arm_state.interrupt()
+        state.angles.clear()
+        state.reps = arm_state.reps
+        state.phase = "Posture check"
+        state.feedback = ["Keep your elbow visible above your head"]
+        return
+    state.angles = {f"{state.tricep_side} elbow": elbow_angle}
+    if (
+        elbow_angle >= thresholds.tricep_extended_angle
+        and elbow_y >= head_top_y
+    ):
+        arm_state.interrupt()
+        state.reps = arm_state.reps
+        state.phase = "Raise elbow"
+        state.feedback = ["Lift your elbow above your head before each rep"]
+        return
+
     previous_reps = arm_state.reps
     arm_state.update(
         elbow_angle,
@@ -648,9 +734,10 @@ def _update_tricep_extension(
         flexed_angle=thresholds.tricep_flexed_angle,
         extended_angle=thresholds.tricep_extended_angle,
         allow_flexed_start=False,
+        flexed_confirmation_frames=TRICEP_ENDPOINT_CONFIRMATION_FRAMES,
+        extended_confirmation_frames=TRICEP_ENDPOINT_CONFIRMATION_FRAMES,
     )
     state.reps = arm_state.reps
-    state.angles = {f"{state.tricep_side} elbow": elbow_angle}
     if arm_state.torso_rejected_this_frame:
         state.feedback = ["Keep your torso still throughout the extension"]
     elif arm_state.reps > previous_reps:
