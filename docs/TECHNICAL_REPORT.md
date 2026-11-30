@@ -52,7 +52,8 @@ MediaPipe's package initialization eagerly touches an optional audio-recording d
 
 ### Squat
 
-- The app selects one visible side using shoulder, hip, knee, and ankle visibility.
+- The app selects one visible side using shoulder, hip, knee, and ankle visibility, then builds a per-frame relative-height profile from the topmost visible face landmark. Each vertical image-space distance is normalized by the aspect-corrected shoulder-to-hip torso length. The profile includes visible shoulders, elbows, wrists/hands, fingers, hips, thigh and calf midpoints, knees, ankles, and foot/toe landmarks.
+- A squat requires the torso to stay within 55° of image vertical and the measured order to remain head → shoulders → arms → hips → thighs → calves → toes. Arm points have 0.18 torso-length tolerance; the lower-body chain has 0.24 torso-length tolerance for squat geometry and landmark noise. The user must stand upright with straight legs before counting starts; bending the knees while lying down or reclined cancels the partial repetition and cannot be completed into a count.
 - A knee angle at or below the configured bottom value (default `105°`) records entry into the squat. Returning to or above the standing value (default `155°`) increments the count once.
 - Losing the selected landmark chain cancels the partial squat and releases the side lock so tracking can reacquire.
 

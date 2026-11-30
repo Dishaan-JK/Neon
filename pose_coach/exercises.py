@@ -19,11 +19,29 @@ LEFT_WRIST, RIGHT_WRIST = 15, 16
 LEFT_HIP, RIGHT_HIP = 23, 24
 LEFT_KNEE, RIGHT_KNEE = 25, 26
 LEFT_ANKLE, RIGHT_ANKLE = 27, 28
+LEFT_FOOT_INDEX, RIGHT_FOOT_INDEX = 31, 32
+
+HEAD_HEIGHT_LANDMARKS = (0, 2, 5, 7, 8)
+ARM_HEIGHT_LANDMARKS = {
+    "Left": (LEFT_ELBOW, LEFT_WRIST, (17, 19, 21)),
+    "Right": (RIGHT_ELBOW, RIGHT_WRIST, (18, 20, 22)),
+}
+SQUAT_SIDE_CHAINS = {
+    "Left": (LEFT_SHOULDER, LEFT_HIP, LEFT_KNEE, LEFT_ANKLE),
+    "Right": (RIGHT_SHOULDER, RIGHT_HIP, RIGHT_KNEE, RIGHT_ANKLE),
+}
+SQUAT_HEIGHT_POINTS = {
+    "left": (LEFT_SHOULDER, LEFT_HIP, LEFT_KNEE, LEFT_ANKLE, LEFT_FOOT_INDEX),
+    "right": (RIGHT_SHOULDER, RIGHT_HIP, RIGHT_KNEE, RIGHT_ANKLE, RIGHT_FOOT_INDEX),
+}
 
 MIN_VISIBILITY = 0.35
 ARM_VISIBILITY_GRACE_FRAMES = 4
 TORSO_LEAN_FEEDBACK_ANGLE = 30.0
 TORSO_TILT_MOVEMENT_MARGIN = 20.0
+SQUAT_MAX_TRUNK_TILT = 55.0
+SQUAT_HEIGHT_ORDER_TOLERANCE = 0.24
+SQUAT_ARM_HEIGHT_TOLERANCE = 0.18
 
 
 @dataclass(frozen=True)
@@ -257,6 +275,7 @@ class ExerciseState:
     torso_side: str | None = None
     squat_side: str | None = None
     _entered_bottom: bool = False
+    _squat_ready: bool = False
 
     def reset(self) -> None:
         self.reps = 0
@@ -269,6 +288,7 @@ class ExerciseState:
         self.torso_side = None
         self.squat_side = None
         self._entered_bottom = False
+        self._squat_ready = False
 
     def interrupt(self) -> None:
         """Clear partial repetitions while preserving completed counts."""
@@ -277,6 +297,7 @@ class ExerciseState:
         self.arm_phases = {"Left": "Find extension", "Right": "Find extension"}
         self.angles.clear()
         self._entered_bottom = False
+        self._squat_ready = False
 
 
 def _point(landmarks: list[Any], index: int) -> tuple[float, float]:
@@ -463,6 +484,174 @@ def _update_curl(
     state.feedback = feedback[:2] or ["Good form—complete one flex and one extension"]
 
 
+def _visible_landmark_y(landmarks: list[Any], index: int) -> float | None:
+    if index >= len(landmarks):
+        return None
+    landmark = landmarks[index]
+    x, y = float(landmark.x), float(landmark.y)
+    visibility = float(getattr(landmark, "visibility", 0.0))
+    if (
+        not math.isfinite(visibility)
+        or visibility < MIN_VISIBILITY
+        or not math.isfinite(x)
+        or not math.isfinite(y)
+    ):
+        return None
+    return y
+
+
+def _squat_height_profile(
+    landmarks: list[Any], side: str, torso_length: float
+) -> tuple[dict[str, float | None], str | None]:
+    """Measure visible squat landmarks below the top of the head.
+
+    Heights are vertical image-space distances normalized by torso length; zero
+    is the topmost visible face landmark and positive values are lower in frame.
+    """
+    if not math.isfinite(torso_length) or torso_length <= 1e-6:
+        return {}, "Move farther into view so your posture can be measured"
+
+    head_points = [
+        y
+        for index in HEAD_HEIGHT_LANDMARKS
+        if (y := _visible_landmark_y(landmarks, index)) is not None
+    ]
+    if not head_points:
+        return {}, "Keep your head visible; the squat needs an upright height check"
+    head_y = min(head_points)
+
+    shoulder_index, hip_index, knee_index, ankle_index = SQUAT_SIDE_CHAINS[side]
+
+    def height(y: float | None) -> float | None:
+        return None if y is None else (y - head_y) / torso_length
+
+    shoulder_y = _visible_landmark_y(landmarks, shoulder_index)
+    hip_y = _visible_landmark_y(landmarks, hip_index)
+    knee_y = _visible_landmark_y(landmarks, knee_index)
+    ankle_y = _visible_landmark_y(landmarks, ankle_index)
+    toe_index = LEFT_FOOT_INDEX if side == "Left" else RIGHT_FOOT_INDEX
+    toe_y = _visible_landmark_y(landmarks, toe_index)
+    if toe_y is None:
+        return {}, "Keep your toes in view so the full body height order can be checked"
+
+    profile = {
+        "head": 0.0,
+        "shoulders": height(shoulder_y),
+        "hips": height(hip_y),
+        "thighs": (
+            height((hip_y + knee_y) / 2)
+            if hip_y is not None and knee_y is not None
+            else None
+        ),
+        "calves": (
+            height((knee_y + ankle_y) / 2)
+            if knee_y is not None and ankle_y is not None
+            else None
+        ),
+        "toes": height(toe_y),
+    }
+    visible_arm = False
+    for arm_side, (elbow_index, wrist_index, finger_indexes) in ARM_HEIGHT_LANDMARKS.items():
+        arm_suffix = arm_side.lower()
+        elbow_y = _visible_landmark_y(landmarks, elbow_index)
+        wrist_y = _visible_landmark_y(landmarks, wrist_index)
+        if elbow_y is not None and wrist_y is not None:
+            visible_arm = True
+            profile[f"{arm_suffix}_elbow"] = height(elbow_y)
+            profile[f"{arm_suffix}_hand"] = height(wrist_y)
+        for finger_index in finger_indexes:
+            finger_y = _visible_landmark_y(landmarks, finger_index)
+            if finger_y is not None:
+                profile[f"{arm_suffix}_finger_{finger_index}"] = height(finger_y)
+    if not visible_arm:
+        return {}, "Keep one elbow and hand visible above your hips"
+
+    for body_side, indexes in SQUAT_HEIGHT_POINTS.items():
+        side_y = [
+            _visible_landmark_y(landmarks, index) for index in indexes
+        ]
+        for label, y in zip(
+            ("shoulder", "hip", "knee", "ankle", "toe"), side_y
+        ):
+            if y is not None:
+                profile[f"{body_side}_{label}"] = height(y)
+        shoulder_y, hip_y, knee_y, ankle_y, _ = side_y
+        if hip_y is not None and knee_y is not None:
+            profile[f"{body_side}_thigh"] = height((hip_y + knee_y) / 2)
+        if knee_y is not None and ankle_y is not None:
+            profile[f"{body_side}_calf"] = height((knee_y + ankle_y) / 2)
+    return profile, None
+
+
+def _squat_height_feedback(
+    profile: dict[str, float | None], trunk_tilt: float
+) -> str | None:
+    if trunk_tilt > SQUAT_MAX_TRUNK_TILT:
+        return "Stand upright; lying or reclined knee bends do not count as squats"
+
+    shoulder = profile["shoulders"]
+    hip = profile["hips"]
+    thigh = profile["thighs"]
+    calf = profile["calves"]
+    toe = profile["toes"]
+    if shoulder is None or hip is None or thigh is None or calf is None or toe is None:
+        return "Keep your head, shoulder, hip, knee, ankle and toe visible"
+    for name, value in profile.items():
+        if any(part in name for part in ("elbow", "hand", "finger")) and value is not None:
+            arm_side = name.split("_", maxsplit=1)[0]
+            arm_shoulder = profile.get(f"{arm_side}_shoulder", shoulder)
+            arm_hip = profile.get(f"{arm_side}_hip", hip)
+            if arm_shoulder is None or arm_hip is None:
+                arm_shoulder, arm_hip = shoulder, hip
+            if (
+                value < arm_shoulder - SQUAT_ARM_HEIGHT_TOLERANCE
+                or value > arm_hip + SQUAT_ARM_HEIGHT_TOLERANCE
+            ):
+                return "Keep your elbows and hands between shoulder and hip height"
+
+    for body_side in ("left", "right"):
+        side_shoulder = profile.get(f"{body_side}_shoulder")
+        side_hip = profile.get(f"{body_side}_hip")
+        side_thigh = profile.get(f"{body_side}_thigh")
+        side_calf = profile.get(f"{body_side}_calf")
+        side_toe = profile.get(f"{body_side}_toe")
+        if side_shoulder is not None and side_shoulder <= 0.02:
+            return "Keep your head above both shoulders"
+        if (
+            side_shoulder is not None
+            and side_hip is not None
+            and side_hip <= side_shoulder + 0.12
+        ):
+            return "Keep your shoulders above your hips"
+        if side_hip is not None and side_hip <= 0:
+            return "Keep your head above your hips"
+        if (
+            side_hip is not None
+            and side_toe is not None
+            and side_toe <= side_hip + 0.10
+        ):
+            return "Keep your hips above your feet in an upright stance"
+        if (
+            side_hip is not None
+            and side_thigh is not None
+            and side_thigh < side_hip - SQUAT_HEIGHT_ORDER_TOLERANCE
+        ):
+            return "Keep your hips above your thighs while squatting"
+        if (
+            side_thigh is not None
+            and side_calf is not None
+            and side_calf < side_thigh - SQUAT_HEIGHT_ORDER_TOLERANCE
+        ):
+            return "Keep your thighs above your calves while squatting"
+        if (
+            side_calf is not None
+            and side_toe is not None
+            and side_toe < side_calf - SQUAT_HEIGHT_ORDER_TOLERANCE
+        ):
+            return "Keep your calves above your toes with both feet visible"
+    return None
+
+
 def _update_squat(
     state: ExerciseState,
     landmarks: list[Any],
@@ -470,10 +659,7 @@ def _update_squat(
     aspect_ratio: float,
     thresholds: ExerciseThresholds,
 ) -> None:
-    sides = {
-        "Left": (LEFT_SHOULDER, LEFT_HIP, LEFT_KNEE, LEFT_ANKLE),
-        "Right": (RIGHT_SHOULDER, RIGHT_HIP, RIGHT_KNEE, RIGHT_ANKLE),
-    }
+    sides = SQUAT_SIDE_CHAINS
     if state.squat_side is None:
         side, chain, visible = _best_side(landmarks, sides)
         if visible >= MIN_VISIBILITY:
@@ -485,9 +671,10 @@ def _update_squat(
 
     if state.squat_side is None or visible < MIN_VISIBILITY:
         state._entered_bottom = False
+        state._squat_ready = False
         state.phase = "Find your full body"
         state.squat_side = None
-        state.feedback = ["Keep the same side visible through each squat; a lost track cancels the partial rep."]
+        state.feedback = ["Keep your head, arm, hip, knee, ankle and toes visible through each squat"]
         return
 
     shoulder, hip, knee, ankle = map(
@@ -495,34 +682,62 @@ def _update_squat(
     )
     knee_angle = angle_degrees_with_aspect(hip, knee, ankle, aspect_ratio)
     hip_angle = angle_degrees_with_aspect(shoulder, hip, knee, aspect_ratio)
-    trunk_tilt = angle_from_vertical_with_aspect(shoulder, hip, aspect_ratio)
+    posture_shoulder, posture_hip, _, _ = map(
+        lambda i: _point(landmarks, i), chain
+    )
+    torso_length = math.hypot(
+        (posture_hip[0] - posture_shoulder[0]) * aspect_ratio,
+        posture_hip[1] - posture_shoulder[1],
+    )
+    trunk_tilt = angle_from_vertical_with_aspect(
+        posture_shoulder, posture_hip, aspect_ratio
+    )
     if not all(math.isfinite(value) for value in (knee_angle, hip_angle, trunk_tilt)):
         state._entered_bottom = False
+        state._squat_ready = False
         state.phase = "Hold still"
         state.feedback = ["Keep your shoulder, hip, knee and ankle separated and visible"]
         return
 
     state.angles = {"Knee": knee_angle, "Hip": hip_angle, "Torso tilt": trunk_tilt}
+    profile, profile_error = _squat_height_profile(landmarks, side, torso_length)
+    posture_error = profile_error or _squat_height_feedback(profile, trunk_tilt)
+    if posture_error is not None:
+        state._entered_bottom = False
+        state._squat_ready = False
+        state.phase = "Posture check"
+        state.feedback = [posture_error]
+        return
+
     messages: list[str] = []
-    if trunk_tilt > 65:
-        messages.append("Keep your chest lifted")
 
     if knee_angle <= thresholds.squat_bottom_angle:
-        state.phase = "Bottom"
-        state._entered_bottom = True
-        if hip[1] < knee[1]:
-            messages.append("Try a little more depth if comfortable")
+        if state._squat_ready:
+            state.phase = "Bottom"
+            state._entered_bottom = True
+            if hip[1] < knee[1]:
+                messages.append("Try a little more depth if comfortable")
+        else:
+            state.phase = "Stand to start"
+            state._entered_bottom = False
+            messages.append("Stand upright and straighten your legs before starting")
     elif knee_angle >= thresholds.squat_standing_angle:
         state.phase = "Standing"
-        if state._entered_bottom:
+        if state._entered_bottom and state._squat_ready:
             state.reps += 1
             state._entered_bottom = False
             state.squat_side = None
+        state._squat_ready = True
     else:
-        state.phase = "Descending" if not state._entered_bottom else "Rising"
+        if state._squat_ready:
+            state.phase = "Descending" if not state._entered_bottom else "Rising"
+        else:
+            state.phase = "Stand to start"
 
     if not messages:
-        if knee_angle > thresholds.squat_bottom_angle and not state._entered_bottom:
+        if not state._squat_ready:
+            messages.append("Stand upright and straighten your legs before starting")
+        elif knee_angle > thresholds.squat_bottom_angle and not state._entered_bottom:
             messages.append("Sit hips back and bend your knees")
         elif knee_angle < thresholds.squat_standing_angle:
             messages.append("Drive up through your feet")

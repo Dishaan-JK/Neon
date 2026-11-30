@@ -36,7 +36,10 @@ with st.sidebar:
     if exercise == "Bicep Curl":
         st.caption("Use a clear front or side view. Keep the exercise area well lit and your body visible.")
     else:
-        st.caption("Use a side view. Keep the exercise area well lit and your body visible.")
+        st.caption(
+            "Use a side view. Keep your head and feet visible, stay upright, "
+            "and hold your hands above hip height."
+        )
     st.divider()
     st.subheader("Camera setup")
     if exercise == "Bicep Curl":
@@ -45,7 +48,9 @@ with st.sidebar:
         )
     else:
         st.write(
-            "Stand side-on. Keep your shoulder, hip, knee, and ankle visible."
+            "Stand side-on. Keep your head, shoulder, hip, knee, ankle, and "
+            "toes visible; keep at least one elbow and hand between shoulder "
+            "and hip height."
         )
     st.caption(
         "Joint angles are approximate 2D camera measurements."
@@ -142,4 +147,8 @@ with col3:
     st.caption("Allow camera access in your browser. For deployment over a network, the site must use HTTPS and WebRTC may need TURN configuration on restrictive networks.")
 
 st.markdown("---")
-st.markdown("**Rep counting:** a curl counts after a full bend and return to extension. A squat counts after reaching the configured depth and standing back up.")
+st.markdown(
+    "**Rep counting:** a curl counts after a full bend and return to extension. "
+    "A squat counts after reaching the configured depth and standing back up "
+    "while the head-to-feet height order and upright torso stay valid."
+)
