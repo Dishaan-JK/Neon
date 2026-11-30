@@ -21,6 +21,7 @@ LEFT_KNEE, RIGHT_KNEE = 25, 26
 LEFT_ANKLE, RIGHT_ANKLE = 27, 28
 
 MIN_VISIBILITY = 0.35
+ARM_VISIBILITY_GRACE_FRAMES = 4
 TORSO_LEAN_FEEDBACK_ANGLE = 30.0
 TORSO_TILT_MOVEMENT_MARGIN = 20.0
 
@@ -78,11 +79,14 @@ class CurlArmState:
     torso_reference_length: float | None = None
     torso_origin_tilt: float | None = None
     torso_rejected_this_frame: bool = False
+    visibility_miss_frames: int = 0
 
     def interrupt(self) -> None:
         """Cancel an incomplete curl after a lost or invalid pose."""
         self.phase = "Find extension"
         self.endpoint = None
+        self.visibility_miss_frames = 0
+        self.torso_rejected_this_frame = False
         self._clear_cycle()
 
     def _clear_cycle(self) -> None:
@@ -170,6 +174,15 @@ class CurlArmState:
                 self.endpoint = "extended"
                 self.phase = "Extended"
                 self._begin_cycle(torso_center, torso_length, torso_tilt)
+            elif target == "flexed":
+                # Tracking may start after the arm has already bent (for
+                # example, while turning side-on). Count its first later
+                # extension after observing one flexed frame.
+                self.endpoint = "flexed"
+                self.phase = "Flexed"
+                self._begin_cycle(torso_center, torso_length, torso_tilt)
+                self.cycle_saw_flexion = True
+                self.torso_rejected_this_frame = not self.cycle_valid
             else:
                 self.phase = "Find extension"
             return raw_angle
@@ -393,10 +406,14 @@ def _update_curl(
     for side, chain in sides.items():
         arm_state = state.arm_states[side]
         if _visibility(landmarks, chain) < MIN_VISIBILITY:
-            arm_state.interrupt()
+            arm_state.visibility_miss_frames += 1
+            arm_state.torso_rejected_this_frame = False
+            if arm_state.visibility_miss_frames > ARM_VISIBILITY_GRACE_FRAMES:
+                arm_state.interrupt()
             state.arm_phases[side] = "Not visible"
             continue
 
+        arm_state.visibility_miss_frames = 0
         visible_arms += 1
         shoulder, elbow, wrist = map(
             lambda i: _point(measurement_landmarks, i), chain

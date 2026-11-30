@@ -44,12 +44,11 @@ MediaPipe's package initialization eagerly touches an optional audio-recording d
 ### Bicep curl
 
 - Left and right arms have independent counters. The displayed total is the sum of those counters.
-- A visible arm must first reach the extended threshold (default elbow angle `>= 145°`) to arm the counter.
-- One measured flexed frame at or below the flexed threshold (default `<= 75°`) marks the flexed endpoint. The first later measured extended frame completes the cycle and increments that arm immediately; there is no endpoint dwell timer.
+- A visible arm can start tracking from either endpoint. If tracking starts at extension (default elbow angle `>= 145°`), a later measured flexed frame (default `<= 75°`) and first subsequent extension complete the cycle. If tracking starts mid-curl at flexion, the first later extension completes that observed flex-to-extend cycle immediately; there is no endpoint dwell timer.
+- Arm visibility gaps of up to four frames preserve the in-progress cycle. A longer loss cancels it; tracking can restart from either measured endpoint.
 - The displayed elbow angle and endpoint detection both use the current MediaPipe pose measurement, so the readout matches the value that drives each threshold crossing.
 - Both front and side views are accepted when one arm and a shoulder/hip chain remain visible. Torso tilt outside 30° of upright produces a posture cue but does not block counting; this avoids rejecting a curl solely because of camera orientation or a fixed lean.
 - During the cycle, hip-center displacement must stay within the configured margin (default 25% of torso length), and torso tilt may change by up to 20°. Both movement margins are adjustable in the calibration panel. A failed torso check rejects that repetition and displays a steady-torso cue.
-- If the arm landmarks are lost, the partial cycle is cleared and the arm must re-establish extension before another count.
 
 ### Squat
 
@@ -61,7 +60,7 @@ Angle thresholds, torso displacement, and torso tilt tolerance are adjustable in
 
 ### Clip-based tuning note
 
-The supplied `bicep_exercise.webm` was inspected locally and was not uploaded. It shows a front-facing curl view. Sampled raw elbow angles reached both configured endpoint ranges, while the strict view-orientation and upright gates rejected many frames; those gates have been removed. A 10 fps replay of the cropped screen recording counted five reps in the 1.5–7.0 second window (three left, two right). Because the input is a rendered screen recording rather than the raw camera stream, this is a diagnostic result, not live-camera or counting-accuracy proof. Elbow geometry remains a projected 2D estimate, so arm overlap can still cause landmark swaps or apparent angle changes.
+The supplied screencast was inspected locally and was not uploaded. In a side-facing frame, the near arm is visible and its elbow readout is about `63°`, but the feedback says “extend your arm to begin tracking.” This indicates the angle was measured while the state machine still lacked a starting endpoint, likely after the arm or its landmarks were lost while turning. Side views often expose only one arm; the far arm is occluded, and a blurred wrist or arm crossing the torso can interrupt tracking. Curl tracking now accepts a flexed frame as the start when it begins mid-cycle and preserves the arm state through up to four missing-visibility frames. The screencast is rendered app output rather than raw camera telemetry, so it cannot prove live landmark accuracy.
 
 ## Dependency setup and known limits
 
