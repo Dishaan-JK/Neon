@@ -53,3 +53,5 @@ requirements.txt          Runtime dependency ranges
 The active app uses MediaPipe only. Local OpenVINO/ONNX models and GPU runtime files, if present, are experimental assets and are not selected by this source.
 
 See [the technical report](docs/TECHNICAL_REPORT.md) for the stack, pose and torso positioning, WebRTC pipeline, rep-count rules, and known validation limits.
+
+See the [codebase role and method guide](role.md) and its [interactive file and method flow map](docs/code_graph/code_flow_graph.html) for a detailed source walkthrough.
