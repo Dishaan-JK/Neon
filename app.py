@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import os
+
 import streamlit as st
 from streamlit_webrtc import WebRtcMode, webrtc_streamer
 
+from pose_coach.exercises import ExerciseThresholds
 from pose_coach.pose import PoseDetector, ensure_model
+from pose_coach.rtc import build_ice_servers
 from pose_coach.stream import WorkoutProcessor
 
 st.set_page_config(page_title="Form Coach", page_icon="🏋️", layout="wide")
@@ -29,14 +33,59 @@ st.markdown(
 with st.sidebar:
     st.header("Workout setup")
     exercise = st.selectbox("Exercise", ["Bicep Curl", "Squat"])
-    st.caption("Use a side view. Keep the exercise area well lit and your body visible.")
+    if exercise == "Bicep Curl":
+        st.caption("Use a clear front or side view. Keep the exercise area well lit and your body visible.")
+    else:
+        st.caption("Use a side view. Keep the exercise area well lit and your body visible.")
     st.divider()
     st.subheader("Camera setup")
     if exercise == "Bicep Curl":
-        st.write("Stand side-on to the camera. Keep your shoulder, elbow and wrist in view.")
+        st.write(
+            "Face the camera or stand side-on. Keep your working shoulder, elbow, and wrist visible, and avoid blocking the arm with your torso."
+        )
     else:
-        st.write("Stand side-on to the camera. Keep your shoulder, hip, knee and ankle in view.")
-    st.caption("A single camera gives approximate 2D angles. Feedback is a movement guide, not a medical assessment.")
+        st.write(
+            "Stand side-on. Keep your shoulder, hip, knee, and ankle visible."
+        )
+    st.caption(
+        "Joint angles are approximate 2D camera measurements."
+    )
+    with st.expander("Movement calibration", expanded=False):
+        st.caption("Tune these session-only values for your camera view and comfortable range of motion.")
+        curl_flexed_angle = st.slider(
+            "Curl flexed elbow (at or below)", 45, 90, 75, key="curl_flexed_angle"
+        )
+        curl_extended_angle = st.slider(
+            "Curl extended elbow (at or above)", 120, 170, 145, key="curl_extended_angle"
+        )
+        squat_bottom_angle = st.slider(
+            "Squat bottom knee (at or below)", 75, 125, 105, key="squat_bottom_angle"
+        )
+        squat_standing_angle = st.slider(
+            "Squat standing knee (at or above)", 140, 175, 155, key="squat_standing_angle"
+        )
+        torso_movement_percent = st.slider(
+            "Allowed torso drift during curl (% of torso length)",
+            2,
+            30,
+            25,
+            key="torso_movement_percent_v3",
+        )
+        torso_tilt_degrees = st.slider(
+            "Allowed torso tilt change during curl (degrees)",
+            5,
+            35,
+            20,
+            key="torso_tilt_degrees",
+        )
+    thresholds = ExerciseThresholds(
+        curl_flexed_angle=float(curl_flexed_angle),
+        curl_extended_angle=float(curl_extended_angle),
+        squat_bottom_angle=float(squat_bottom_angle),
+        squat_standing_angle=float(squat_standing_angle),
+        torso_movement_margin=torso_movement_percent / 100.0,
+        torso_tilt_movement_margin=float(torso_tilt_degrees),
+    )
 
 st.markdown("### Live session")
 
@@ -49,16 +98,28 @@ try:
             st.session_state.pose_detector = detector
 except Exception as exc:
     st.error(f"Could not prepare MediaPipe pose model: {exc}")
-    st.info("Check your internet connection; the model is downloaded automatically on first launch.")
+    st.info("Check internet access and model-file integrity; the official pose model is verified during download.")
     st.stop()
 
 processor_key = f"workout_processor_{exercise.lower().replace(' ', '_')}"
 processor = st.session_state.get(processor_key)
 if processor is None:
-    processor = WorkoutProcessor(exercise, detector)
+    processor = WorkoutProcessor(exercise, detector, thresholds)
     st.session_state[processor_key] = processor
+else:
+    processor.update_thresholds(thresholds)
 
-rtc_configuration = {"iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}]}
+try:
+    ice_servers = build_ice_servers(
+        turn_urls=os.getenv("TURN_URLS"),
+        turn_username=os.getenv("TURN_USERNAME"),
+        turn_credential=os.getenv("TURN_CREDENTIAL"),
+    )
+except ValueError as exc:
+    st.error(f"Invalid WebRTC ICE configuration: {exc}")
+    st.stop()
+
+rtc_configuration = {"iceServers": ice_servers}
 context = webrtc_streamer(
     key=f"exercise-camera-{exercise.lower().replace(' ', '-')}",
     mode=WebRtcMode.SENDRECV,

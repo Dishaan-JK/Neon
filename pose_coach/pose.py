@@ -3,21 +3,47 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import importlib
+import shutil
+import sys
 import time
-import urllib.request
 from pathlib import Path
 from threading import Lock
 from typing import Any
+import urllib.request
+import uuid
+import weakref
 
 import cv2
-import mediapipe as mp
 import numpy as np
+
+from .angles import normalized_distance
+from .model_asset import MIN_MODEL_SIZE, MODEL_PATH, MODEL_SHA256, is_valid_model, sha256_file
+
+
+def _import_video_mediapipe() -> Any:
+    """Import MediaPipe without probing its unused optional audio backend."""
+    missing = object()
+    cached_sounddevice = sys.modules.get("sounddevice", missing)
+    if cached_sounddevice is missing:
+        # MediaPipe eagerly imports an audio-recording module. This app only
+        # processes browser video, and PortAudio probing can hang on headless
+        # machines. Make that optional import unavailable during MediaPipe's
+        # package initialization, then restore normal import behavior.
+        sys.modules["sounddevice"] = None
+    try:
+        return importlib.import_module("mediapipe")
+    finally:
+        if cached_sounddevice is missing:
+            sys.modules.pop("sounddevice", None)
+
+
+mp = _import_video_mediapipe()
 
 MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
     "pose_landmarker_lite/float16/1/pose_landmarker_lite.task"
 )
-MODEL_PATH = Path(__file__).resolve().parent.parent / "models" / "pose_landmarker_lite.task"
 
 POSE_CONNECTIONS = (
     (11, 12), (11, 13), (13, 15), (12, 14), (14, 16),
@@ -28,15 +54,18 @@ POSE_CONNECTIONS = (
 
 
 def ensure_model() -> Path:
-    """Download the small official MediaPipe model once if needed."""
-    if MODEL_PATH.is_file() and MODEL_PATH.stat().st_size > 1_000_000:
+    """Return the pinned model, downloading and verifying it if needed."""
+    if is_valid_model(MODEL_PATH):
         return MODEL_PATH
     MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
-    temporary = MODEL_PATH.with_suffix(".download")
+    temporary = MODEL_PATH.with_name(f".{MODEL_PATH.name}.{uuid.uuid4().hex}.download")
     try:
-        urllib.request.urlretrieve(MODEL_URL, temporary)
-        if temporary.stat().st_size < 1_000_000:
+        with urllib.request.urlopen(MODEL_URL, timeout=30) as response, temporary.open("wb") as output:
+            shutil.copyfileobj(response, output)
+        if temporary.stat().st_size < MIN_MODEL_SIZE:
             raise RuntimeError("Downloaded pose model is incomplete.")
+        if sha256_file(temporary) != MODEL_SHA256:
+            raise RuntimeError("Downloaded pose model failed SHA-256 verification.")
         temporary.replace(MODEL_PATH)
     except Exception:
         temporary.unlink(missing_ok=True)
@@ -58,10 +87,13 @@ class PoseDetector:
         self._landmarker = mp.tasks.vision.PoseLandmarker.create_from_options(options)
         self._lock = Lock()
         self._last_timestamp_ms = -1
+        self._finalizer = weakref.finalize(self, self._landmarker.close)
 
     def detect(self, rgb_frame: np.ndarray) -> list[Any]:
         image = mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb_frame))
         with self._lock:
+            if not self._finalizer.alive:
+                raise RuntimeError("Pose detector is closed.")
             timestamp_ms = time.monotonic_ns() // 1_000_000
             timestamp_ms = max(timestamp_ms, self._last_timestamp_ms + 1)
             self._last_timestamp_ms = timestamp_ms
@@ -69,7 +101,9 @@ class PoseDetector:
         return result.pose_landmarks[0] if result.pose_landmarks else []
 
     def close(self) -> None:
-        self._landmarker.close()
+        with self._lock:
+            if self._finalizer.alive:
+                self._finalizer()
 
 
 @dataclass
@@ -91,7 +125,11 @@ class LandmarkSmoother:
         self.previous: list[SmoothedLandmark | None] = []
         self.missing_frames: list[int] = []
 
-    def apply(self, landmarks: list[Any]) -> list[SmoothedLandmark]:
+    def reset(self) -> None:
+        self.previous.clear()
+        self.missing_frames.clear()
+
+    def apply(self, landmarks: list[Any], aspect_ratio: float = 1.0) -> list[SmoothedLandmark]:
         if len(self.previous) != len(landmarks):
             self.previous = [None] * len(landmarks)
             self.missing_frames = [0] * len(landmarks)
@@ -105,10 +143,14 @@ class LandmarkSmoother:
                     smooth = SmoothedLandmark(float(raw.x), float(raw.y), float(raw.z), confidence, confidence)
                     accepted_confidence = confidence
                 else:
-                    jump = float(np.hypot(float(raw.x) - previous.x, float(raw.y) - previous.y))
+                    jump = normalized_distance(
+                        (previous.x, previous.y),
+                        (float(raw.x), float(raw.y)),
+                        aspect_ratio,
+                    )
                     # A confident fast wrist can legitimately move quickly; reject
                     # only large low-confidence jumps caused by pose swaps.
-                    if jump > self.max_jump and confidence < 0.8:
+                    if not np.isfinite(jump) or (jump > self.max_jump and confidence < 0.8):
                         smooth = SmoothedLandmark(previous.x, previous.y, previous.z, 0.0, previous.draw_visibility * 0.72)
                         accepted_confidence = 0.0
                     else:
