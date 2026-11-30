@@ -38,7 +38,7 @@ with st.sidebar:
     else:
         st.caption(
             "Use a side view. Keep your head and feet visible, stay upright, "
-            "and hold your hands above hip height."
+            "and keep your hands between head and knee height."
         )
     st.divider()
     st.subheader("Camera setup")
@@ -49,8 +49,8 @@ with st.sidebar:
     else:
         st.write(
             "Stand side-on. Keep your head, shoulder, hip, knee, ankle, and "
-            "toes visible; keep at least one elbow and hand between shoulder "
-            "and hip height."
+            "toes visible; keep at least one elbow and hand between head and "
+            "knee height throughout the squat."
         )
     st.caption(
         "Joint angles are approximate 2D camera measurements."

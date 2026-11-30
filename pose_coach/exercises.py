@@ -538,6 +538,7 @@ def _squat_height_profile(
         "head": 0.0,
         "shoulders": height(shoulder_y),
         "hips": height(hip_y),
+        "knees": height(knee_y),
         "thighs": (
             height((hip_y + knee_y) / 2)
             if hip_y is not None and knee_y is not None
@@ -599,15 +600,16 @@ def _squat_height_feedback(
     for name, value in profile.items():
         if any(part in name for part in ("elbow", "hand", "finger")) and value is not None:
             arm_side = name.split("_", maxsplit=1)[0]
-            arm_shoulder = profile.get(f"{arm_side}_shoulder", shoulder)
-            arm_hip = profile.get(f"{arm_side}_hip", hip)
-            if arm_shoulder is None or arm_hip is None:
-                arm_shoulder, arm_hip = shoulder, hip
+            arm_knee = profile.get(f"{arm_side}_knee", profile["knees"])
+            if arm_knee is None:
+                arm_knee = profile["knees"]
+            if arm_knee is None:
+                continue
             if (
-                value < arm_shoulder - SQUAT_ARM_HEIGHT_TOLERANCE
-                or value > arm_hip + SQUAT_ARM_HEIGHT_TOLERANCE
+                value < -SQUAT_ARM_HEIGHT_TOLERANCE
+                or value > arm_knee + SQUAT_ARM_HEIGHT_TOLERANCE
             ):
-                return "Keep your elbows and hands between shoulder and hip height"
+                return "Keep your elbows and hands between head and knee height"
 
     for body_side in ("left", "right"):
         side_shoulder = profile.get(f"{body_side}_shoulder")
