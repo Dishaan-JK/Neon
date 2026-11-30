@@ -22,9 +22,9 @@ Versions observed in this checkout's virtual environment on 2026-11-29: Python 3
 
 The application uses Google's `pose_landmarker_lite/float16/1/pose_landmarker_lite.task` asset in MediaPipe video mode, with one pose and detection, presence, and tracking confidence thresholds set to `0.5`. The asset is stored at `models/pose_landmarker_lite.task`; the app verifies SHA-256 `59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a` before using or replacing it. A missing asset is fetched from `https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task` with a timeout, checked for size and digest, then atomically moved into place.
 
-MediaPipe is the positioning software: there is no separate tracker or external positioning service. The exercise logic uses shoulder, elbow, wrist, hip, knee, and ankle landmarks. It checks landmark visibility before measuring a joint chain. Joint angles are calculated from aspect-corrected 2D image coordinates; the app does not calibrate camera intrinsics or reconstruct a 3D scene.
+MediaPipe is the positioning software: there is no separate tracker or external positioning service. The exercise logic uses face, shoulder, elbow, wrist/finger, hip, knee, ankle, and foot landmarks. It checks landmark visibility before measuring a joint chain. Joint angles are calculated from aspect-corrected 2D image coordinates; the app does not calibrate camera intrinsics or reconstruct a 3D scene.
 
-Use a clear front or side view for curls and a side-on view for squats. Keep the working shoulder, elbow, and wrist visible for curls; keep the shoulder, hip, knee, and ankle visible for squats. The interface recommends a camera around hip-to-chest height and good lighting. Curl tracking no longer rejects a view based on projected shoulder width. It averages visible shoulder/hip pairs for torso angle, anchors torso drift at the hip center, and retains a visible torso side where possible. If one side is occluded, the other visible side can be used. Squat tracking locks one visible side for the full repetition and cancels the partial rep if that side is lost.
+Use a clear front or side view for curls and a side-on view for squats and seated overhead tricep extensions. Keep the working shoulder, elbow, and wrist visible for arm exercises; keep the shoulder, hip, knee, and ankle visible for squats. Tricep extensions also require the head, shoulder, hip, and one complete shoulder/elbow/wrist chain; the legs do not need to be in frame. The interface recommends a camera around hip-to-chest height and good lighting. Curl and tricep tracking average visible shoulder/hip pairs for torso angle, anchor torso drift at the hip center, and retain a visible torso side where possible. If one side is occluded, the other visible side can be used. Squat tracking locks one visible side for the full repetition and cancels the partial rep if that side is lost.
 
 ## Streaming and per-frame processing
 
@@ -49,6 +49,13 @@ MediaPipe's package initialization eagerly touches an optional audio-recording d
 - The displayed elbow angle and endpoint detection both use the current MediaPipe pose measurement, so the readout matches the value that drives each threshold crossing.
 - Both front and side views are accepted when one arm and a shoulder/hip chain remain visible. Torso tilt outside 30° of upright produces a posture cue but does not block counting; this avoids rejecting a curl solely because of camera orientation or a fixed lean.
 - During the cycle, hip-center displacement must stay within the configured margin (default 25% of torso length), and torso tilt may change by up to 20°. Both movement margins are adjustable in the calibration panel. A failed torso check rejects that repetition and displays a steady-torso cue.
+
+### Seated overhead dumbbell tricep extension
+
+- The app selects the more visible shoulder/elbow/wrist chain and measures its aspect-corrected elbow angle.
+- Before measuring a rep, the visible face point must be above the shoulder and the shoulder above the hip, with the torso within 35° of vertical. No knee, ankle, or other lower-body landmark is required.
+- A rep starts at an extended elbow angle (default `>= 150°`), passes through a bent angle (default `<= 100°`), and counts on the first return to the extended threshold. Starting at the bent endpoint does not count.
+- The torso must remain within the same hip-drift limit (default 25% of torso length) and tilt-change limit (default 20°) used for curls. These values can be adjusted in **Movement calibration**. A posture, visibility, or torso-stability failure cancels the partial rep.
 
 ### Squat
 

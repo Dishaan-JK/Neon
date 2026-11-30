@@ -7,7 +7,10 @@ import os
 import streamlit as st
 from streamlit_webrtc import WebRtcMode, webrtc_streamer
 
-from pose_coach.exercises import ExerciseThresholds
+from pose_coach.exercises import (
+    ExerciseThresholds,
+    SEATED_OVERHEAD_TRICEP_EXTENSION,
+)
 from pose_coach.pose import PoseDetector, ensure_model
 from pose_coach.rtc import build_ice_servers
 from pose_coach.stream import WorkoutProcessor
@@ -25,20 +28,27 @@ st.markdown(
       div[data-testid="stMetric"] { background: #111c2b; padding: 14px 18px; border-radius: 12px; }
     </style>
     <div class="hero"><h1>Form Coach</h1>
-    <p>Live posture cues and repetition counting for bicep curls and squats.</p></div>
+    <p>Live posture cues and repetition counting for curls, squats, and tricep extensions.</p></div>
     """,
     unsafe_allow_html=True,
 )
 
 with st.sidebar:
     st.header("Workout setup")
-    exercise = st.selectbox("Exercise", ["Bicep Curl", "Squat"])
+    exercise = st.selectbox(
+        "Exercise", ["Bicep Curl", "Squat", SEATED_OVERHEAD_TRICEP_EXTENSION]
+    )
     if exercise == "Bicep Curl":
         st.caption("Use a clear front or side view. Keep the exercise area well lit and your body visible.")
-    else:
+    elif exercise == "Squat":
         st.caption(
             "Use a side view. Keep your head and feet visible, stay upright, "
             "and keep your hands between head and knee height."
+        )
+    else:
+        st.caption(
+            "Sit upright in a side view. Keep your head, shoulders, hips and "
+            "working arm visible; your legs do not need to be in frame."
         )
     st.divider()
     st.subheader("Camera setup")
@@ -46,46 +56,78 @@ with st.sidebar:
         st.write(
             "Face the camera or stand side-on. Keep your working shoulder, elbow, and wrist visible, and avoid blocking the arm with your torso."
         )
-    else:
+    elif exercise == "Squat":
         st.write(
             "Stand side-on. Keep your head, shoulder, hip, knee, ankle, and "
             "toes visible; keep at least one elbow and hand between head and "
             "knee height throughout the squat."
+        )
+    else:
+        st.write(
+            "Sit tall with your head above your shoulders and shoulders above "
+            "your hips. Start with the working elbow extended overhead, bend it "
+            "to lower the dumbbell behind your head, then extend it again."
         )
     st.caption(
         "Joint angles are approximate 2D camera measurements."
     )
     with st.expander("Movement calibration", expanded=False):
         st.caption("Tune these session-only values for your camera view and comfortable range of motion.")
-        curl_flexed_angle = st.slider(
-            "Curl flexed elbow (at or below)", 45, 90, 75, key="curl_flexed_angle"
-        )
-        curl_extended_angle = st.slider(
-            "Curl extended elbow (at or above)", 120, 170, 145, key="curl_extended_angle"
-        )
-        squat_bottom_angle = st.slider(
-            "Squat bottom knee (at or below)", 75, 125, 105, key="squat_bottom_angle"
-        )
-        squat_standing_angle = st.slider(
-            "Squat standing knee (at or above)", 140, 175, 155, key="squat_standing_angle"
-        )
-        torso_movement_percent = st.slider(
-            "Allowed torso drift during curl (% of torso length)",
-            2,
-            30,
-            25,
-            key="torso_movement_percent_v3",
-        )
-        torso_tilt_degrees = st.slider(
-            "Allowed torso tilt change during curl (degrees)",
-            5,
-            35,
-            20,
-            key="torso_tilt_degrees",
-        )
+        curl_flexed_angle = 75
+        curl_extended_angle = 145
+        tricep_flexed_angle = 100
+        tricep_extended_angle = 150
+        squat_bottom_angle = 105
+        squat_standing_angle = 155
+        torso_movement_percent = 25
+        torso_tilt_degrees = 20
+        if exercise == "Bicep Curl":
+            curl_flexed_angle = st.slider(
+                "Curl flexed elbow (at or below)", 45, 90, 75,
+                key="curl_flexed_angle",
+            )
+            curl_extended_angle = st.slider(
+                "Curl extended elbow (at or above)", 120, 170, 145,
+                key="curl_extended_angle",
+            )
+        elif exercise == "Squat":
+            squat_bottom_angle = st.slider(
+                "Squat bottom knee (at or below)", 75, 125, 105,
+                key="squat_bottom_angle",
+            )
+            squat_standing_angle = st.slider(
+                "Squat standing knee (at or above)", 140, 175, 155,
+                key="squat_standing_angle",
+            )
+        else:
+            tricep_flexed_angle = st.slider(
+                "Bent tricep elbow (at or below)", 60, 120, 100,
+                key="tricep_flexed_angle",
+            )
+            tricep_extended_angle = st.slider(
+                "Overhead extended elbow (at or above)", 135, 180, 150,
+                key="tricep_extended_angle",
+            )
+        if exercise != "Squat":
+            torso_movement_percent = st.slider(
+                "Allowed torso drift (% of torso length)",
+                2,
+                30,
+                25,
+                key="torso_movement_percent_v3",
+            )
+            torso_tilt_degrees = st.slider(
+                "Allowed torso tilt change per rep (degrees)",
+                5,
+                35,
+                20,
+                key="torso_tilt_degrees",
+            )
     thresholds = ExerciseThresholds(
         curl_flexed_angle=float(curl_flexed_angle),
         curl_extended_angle=float(curl_extended_angle),
+        tricep_flexed_angle=float(tricep_flexed_angle),
+        tricep_extended_angle=float(tricep_extended_angle),
         squat_bottom_angle=float(squat_bottom_angle),
         squat_standing_angle=float(squat_standing_angle),
         torso_movement_margin=torso_movement_percent / 100.0,
@@ -150,5 +192,7 @@ st.markdown("---")
 st.markdown(
     "**Rep counting:** a curl counts after a full bend and return to extension. "
     "A squat counts after reaching the configured depth and standing back up "
-    "while the head-to-feet height order and upright torso stay valid."
+    "while the head-to-feet height order and upright torso stay valid. A seated "
+    "tricep extension starts extended, bends the elbow, then counts when the "
+    "elbow returns to extension with the torso steady."
 )
