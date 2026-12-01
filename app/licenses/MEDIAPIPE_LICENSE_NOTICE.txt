@@ -1,0 +1,9 @@
+MediaPipe Tasks Vision JavaScript, version 0.10.14
+Copyright Google LLC.
+License: Apache License 2.0.
+
+The full license text is available at:
+https://www.apache.org/licenses/LICENSE-2.0
+
+Package metadata and source:
+https://www.npmjs.com/package/@mediapipe/tasks-vision/v/0.10.14
