@@ -5,16 +5,15 @@
   "type": "module",
   "scripts": {
     "build": "npm run build:web",
-    "build:web": "node scripts/copy-mediapipe.mjs && node scripts/copy-wllama.mjs && node scripts/build-pose-worker.mjs && vite build",
+    "build:web": "node scripts/copy-mediapipe.mjs && node scripts/build-pose-worker.mjs && vite build",
     "build:android": "npm run build:web && node scripts/sync-android.mjs",
-    "dev": "node scripts/copy-mediapipe.mjs && node scripts/copy-wllama.mjs && node scripts/build-pose-worker.mjs && vite --host 0.0.0.0",
+    "dev": "node scripts/copy-mediapipe.mjs && node scripts/build-pose-worker.mjs && vite --host 0.0.0.0",
     "generate:voice-bank": "node scripts/generate-voice-bank.mjs",
     "apk:debug": "npm run build:android && cd android && ./gradlew assembleDebug",
     "apk:release": "npm run build:android && cd android && ./gradlew assembleRelease"
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "0.10.14",
-    "@wllama/wllama": "^4.0.0",
     "svelte": "^5.0.0"
   },
   "devDependencies": {

@@ -138,7 +138,7 @@ fn check_embedded_app() -> Result<(), String> {
     }) {
         return Err("The bundled pose runtime is missing. Rebuild the Windows package.".into());
     }
-    for required in ["workers/pose.worker.js", "wllama/wasm/wllama.wasm"] {
+    for required in ["workers/pose.worker.js"] {
         if asset(required).is_none() {
             return Err(format!(
                 "A required runtime file is missing: {required}. Rebuild the Windows package."
