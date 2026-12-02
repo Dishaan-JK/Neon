@@ -1,5 +1,7 @@
 node_modules/
 dist/
+public/wllama/wasm/
+public/workers/pose.worker.js
 android/.gradle/
 android/local.properties
 android/.native-build/

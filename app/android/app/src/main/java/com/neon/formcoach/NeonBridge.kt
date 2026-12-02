@@ -6,6 +6,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.StatFs
 import android.provider.OpenableColumns
+import android.speech.tts.TextToSpeech
 import android.util.Base64
 import android.webkit.JavascriptInterface
 import com.example.androidagent.agent.QwenGgufRuntime
@@ -18,6 +19,8 @@ import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.ArrayDeque
+import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import javax.crypto.SecretKeyFactory
@@ -29,6 +32,71 @@ class NeonBridge(private val activity: MainActivity) {
     private val modelFile = File(activity.filesDir, "models/coach.gguf")
     @Volatile private var runtime: QwenGgufRuntime? = null
     @Volatile private var closed = false
+    private lateinit var speechEngine: TextToSpeech
+    @Volatile private var speechReady = false
+    @Volatile private var localSpeechAvailable = false
+    private val speechLock = Any()
+    private val pendingSpeech = ArrayDeque<String>()
+
+    init {
+        speechEngine = TextToSpeech(activity.applicationContext) { status ->
+            val available = status == TextToSpeech.SUCCESS && configureLocalSpeech()
+            val queued = synchronized(speechLock) {
+                speechReady = true
+                localSpeechAvailable = available
+                val waiting = if (available) pendingSpeech.toList() else emptyList()
+                pendingSpeech.clear()
+                waiting
+            }
+            activity.runOnUiThread {
+                if (available && !closed) queued.forEach(::speakQueued)
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun localSpeechAvailable(): Boolean = speechReady && localSpeechAvailable
+
+    @JavascriptInterface
+    fun speakLocal(rawText: String): Boolean {
+        if (closed) return false
+        val text = rawText.trim().take(240).takeIf { it.isNotEmpty() } ?: return false
+        synchronized(speechLock) {
+            if (!speechReady) {
+                if (pendingSpeech.size >= MAX_PENDING_SPEECH) pendingSpeech.removeFirst()
+                pendingSpeech.addLast(text)
+                return true
+            }
+            if (!localSpeechAvailable) return false
+        }
+        activity.runOnUiThread { if (!closed && localSpeechAvailable) speakQueued(text) }
+        return true
+    }
+
+    @JavascriptInterface
+    fun stopLocalSpeech() {
+        synchronized(speechLock) { pendingSpeech.clear() }
+        if (::speechEngine.isInitialized) activity.runOnUiThread { runCatching { speechEngine.stop() } }
+    }
+
+    private fun configureLocalSpeech(): Boolean {
+        runCatching { speechEngine.setSpeechRate(1.03f); speechEngine.setPitch(1.08f) }
+        val voices = runCatching { speechEngine.voices.orEmpty() }.getOrDefault(emptySet())
+        val localEnglishVoice = voices
+            .filter { it.locale.language == "en" && !it.isNetworkConnectionRequired }
+            .maxByOrNull { it.quality }
+        if (localEnglishVoice != null) {
+            speechEngine.voice = localEnglishVoice
+            speechEngine.setLanguage(localEnglishVoice.locale)
+            return true
+        }
+        val languageStatus = runCatching { speechEngine.setLanguage(Locale.US) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+        return languageStatus >= TextToSpeech.LANG_AVAILABLE && speechEngine.voice?.isNetworkConnectionRequired == false
+    }
+
+    private fun speakQueued(text: String) {
+        speechEngine.speak(text, TextToSpeech.QUEUE_ADD, null, "neon-${UUID.randomUUID()}")
+    }
 
     @JavascriptInterface
     fun call(id: String, method: String, payloadJson: String) {
@@ -259,6 +327,13 @@ class NeonBridge(private val activity: MainActivity) {
 
     fun close() {
         closed = true
+        synchronized(speechLock) { pendingSpeech.clear() }
+        if (::speechEngine.isInitialized) {
+            activity.runOnUiThread {
+                runCatching { speechEngine.stop() }
+                runCatching { speechEngine.shutdown() }
+            }
+        }
         executor.execute { unloadRuntime() }
         executor.shutdown()
     }
@@ -273,5 +348,6 @@ class NeonBridge(private val activity: MainActivity) {
         private const val KEY_WORKOUTS = "workouts"
         private const val PIN_ITERATIONS = 120_000
         private const val MAX_HISTORY = 20
+        private const val MAX_PENDING_SPEECH = 16
     }
 }

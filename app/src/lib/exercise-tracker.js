@@ -10,6 +10,12 @@ const SQUAT_SIDES = {
 
 const valid = (point) => point && Number.isFinite(point.x) && Number.isFinite(point.y);
 const confidence = (point) => point?.visibility ?? 1;
+const strictConfidence = (point) => Number.isFinite(point?.visibility) ? point.visibility : 0;
+const CURL_MIN_CONFIDENCE = 0.65;
+const CURL_FLEXED_DEGREES = 70;
+const CURL_EXTENDED_DEGREES = 145;
+// MediaPipe Pose exposes a wrist point rather than a palm-center landmark.
+const CURL_START_BELOW_MARGIN = 0.015;
 
 function angle(a, b, c, aspect) {
   if (!valid(a) || !valid(b) || !valid(c)) return null;
@@ -21,6 +27,101 @@ function angle(a, b, c, aspect) {
   if (!denom) return null;
   const cosine = Math.min(1, Math.max(-1, (ax * cx + ay * cy) / denom));
   return Math.acos(cosine) * 180 / Math.PI;
+}
+
+function valid3D(point) {
+  return valid(point) && Number.isFinite(point.z);
+}
+
+function angle3D(a, b, c) {
+  if (!valid3D(a) || !valid3D(b) || !valid3D(c)) return null;
+  const ax = a.x - b.x;
+  const ay = a.y - b.y;
+  const az = a.z - b.z;
+  const cx = c.x - b.x;
+  const cy = c.y - b.y;
+  const cz = c.z - b.z;
+  const denom = Math.hypot(ax, ay, az) * Math.hypot(cx, cy, cz);
+  if (!denom) return null;
+  const cosine = Math.min(1, Math.max(-1, (ax * cx + ay * cy + az * cz) / denom));
+  return Math.acos(cosine) * 180 / Math.PI;
+}
+
+function distance3D(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+}
+
+function updateCameraView(state, landmarks, aspect) {
+  if (!visible(landmarks, [11, 12, 23, 24], 0.35)) return state.mode;
+  const shoulders = center(landmarks[11], landmarks[12]);
+  const hips = center(landmarks[23], landmarks[24]);
+  const shoulderSpan = Math.hypot(
+    (landmarks[11].x - landmarks[12].x) * aspect,
+    landmarks[11].y - landmarks[12].y,
+  );
+  const torsoLength = Math.hypot(
+    (shoulders.x - hips.x) * aspect,
+    hips.y - shoulders.y,
+  );
+  if (torsoLength < 0.05) return state.mode;
+
+  const widthRatio = shoulderSpan / torsoLength;
+  const candidate = widthRatio < 0.25 ? 'side' : widthRatio > 0.38 ? 'front' : null;
+  if (!candidate) {
+    state.candidate = null;
+    state.candidateFrames = 0;
+    return state.mode;
+  }
+  if (candidate === state.candidate) state.candidateFrames += 1;
+  else {
+    state.candidate = candidate;
+    state.candidateFrames = 1;
+  }
+  if (state.candidateFrames >= 4) state.mode = candidate;
+  return state.mode;
+}
+
+function updateArmPairing(state, imageLandmarks, worldLandmarks, aspect, cameraView) {
+  if (cameraView !== 'side') {
+    state.mode = 'direct';
+    state.candidate = null;
+    state.candidateFrames = 0;
+    return state.mode;
+  }
+  if (!visible(imageLandmarks, [11, 12, 13, 14], 0.45)) {
+    state.candidate = null;
+    state.candidateFrames = 0;
+    return state.mode;
+  }
+
+  const useWorld = [11, 12, 13, 14].every((index) => valid3D(worldLandmarks?.[index]));
+  const point = (index) => useWorld
+    ? worldLandmarks[index]
+    : { x: imageLandmarks[index].x * aspect, y: imageLandmarks[index].y, z: 0 };
+  const leftShoulder = point(11);
+  const rightShoulder = point(12);
+  const leftElbow = point(13);
+  const rightElbow = point(14);
+  const sameCost = distance3D(leftShoulder, leftElbow) + distance3D(rightShoulder, rightElbow);
+  const crossedCost = distance3D(leftShoulder, rightElbow) + distance3D(rightShoulder, leftElbow);
+  const shoulderSeparation = distance3D(leftShoulder, rightShoulder);
+  const advantage = Math.max(0.025, shoulderSeparation * 0.15);
+  const candidate = crossedCost + advantage < sameCost
+    ? 'swapped'
+    : sameCost + advantage < crossedCost ? 'direct' : null;
+
+  if (!candidate) {
+    state.candidate = null;
+    state.candidateFrames = 0;
+    return state.mode;
+  }
+  if (candidate === state.candidate) state.candidateFrames += 1;
+  else {
+    state.candidate = candidate;
+    state.candidateFrames = 1;
+  }
+  if (state.candidateFrames >= 3) state.mode = candidate;
+  return state.mode;
 }
 
 function center(a, b) {
@@ -45,8 +146,28 @@ function visible(landmarks, indexes, limit = 0.35) {
   return indexes.every((index) => valid(landmarks[index]) && confidence(landmarks[index]) >= limit);
 }
 
+function visibleCurlChain(landmarks, indexes) {
+  return indexes.every((index) => {
+    const point = landmarks[index];
+    return valid(point)
+      && strictConfidence(point) >= CURL_MIN_CONFIDENCE
+      && point.x >= 0 && point.x <= 1
+      && point.y >= 0 && point.y <= 1;
+  });
+}
+
 function makeArm() {
   return { reps: 0, endpoint: null, active: false, bent: false, valid: true, origin: null, candidate: null, candidateFrames: 0 };
+}
+
+function resetArmCycle(state) {
+  state.endpoint = null;
+  state.active = false;
+  state.bent = false;
+  state.valid = false;
+  state.origin = null;
+  state.candidate = null;
+  state.candidateFrames = 0;
 }
 
 function observeArm(state, rawAngle, low, high, reference, confirm = 2, trackTorso = true) {
@@ -105,40 +226,82 @@ export function createExerciseTracker(exerciseId) {
   let frameWidth = 640;
   let frameHeight = 480;
   let lastReps = 0;
+  const armPairing = { mode: 'direct', candidate: null, candidateFrames: 0 };
+  const cameraView = { mode: 'front', candidate: null, candidateFrames: 0 };
 
-  const output = (reps, phase, cue, degrees = null) => {
+  const output = (reps, phase, cue, degrees = null, extra = {}) => {
     lastReps = reps;
-    return { reps, phase, cue, degrees: Number.isFinite(degrees) ? Math.round(degrees) : null };
+    return { reps, phase, cue, degrees: Number.isFinite(degrees) ? Math.round(degrees) : null, ...extra };
   };
 
   return {
     get reps() { return lastReps; },
+    get leftReps() { return arms.left.reps; },
+    get rightReps() { return arms.right.reps; },
     setFrameSize(width, height) { frameWidth = width; frameHeight = height; },
-    update(landmarks) {
+    update(landmarks, worldLandmarks = null) {
       const aspect = frameWidth / Math.max(1, frameHeight);
       if (!landmarks?.length) {
+        if (exerciseId === 'curl') Object.values(arms).forEach(resetArmCycle);
         return output(lastReps, 'Find your position', 'Step fully into the camera view');
       }
 
       if (exerciseId === 'curl') {
         const base = torso(landmarks, aspect);
+        const view = updateCameraView(cameraView, landmarks, aspect);
+        const pairing = updateArmPairing(armPairing, landmarks, worldLandmarks, aspect, view);
         let angleReadout = null;
         let counted = false;
         let rejected = false;
+        let visibleArms = 0;
+        let waitingForLoweredStart = false;
+        let palmAboveElbow = false;
         for (const [side, ids] of Object.entries(ARMS)) {
-          if (!visible(landmarks, [ids.shoulder, ids.elbow, ids.wrist], 0.35)) continue;
-          const measured = angle(landmarks[ids.shoulder], landmarks[ids.elbow], landmarks[ids.wrist], aspect);
-          if (measured === null) continue;
+          const otherIds = ARMS[side === 'left' ? 'right' : 'left'];
+          const elbowIndex = pairing === 'swapped' ? otherIds.elbow : ids.elbow;
+          const wristIndex = pairing === 'swapped' ? otherIds.wrist : ids.wrist;
+          const chain = [ids.shoulder, elbowIndex, wristIndex];
+          const arm = arms[side];
+          if (!visibleCurlChain(landmarks, chain)) {
+            resetArmCycle(arm);
+            continue;
+          }
+          visibleArms += 1;
+          const imageAngle = angle(landmarks[ids.shoulder], landmarks[elbowIndex], landmarks[wristIndex], aspect);
+          const spatialAngle = angle3D(worldLandmarks?.[ids.shoulder], worldLandmarks?.[elbowIndex], worldLandmarks?.[wristIndex]);
+          const measured = view === 'side' ? spatialAngle ?? imageAngle : imageAngle ?? spatialAngle;
+          if (measured === null) {
+            resetArmCycle(arm);
+            continue;
+          }
           angleReadout ??= measured;
-          const result = observeArm(arms[side], measured, 75, 145, base);
+          const wristBelowElbow = landmarks[wristIndex].y >= landmarks[elbowIndex].y + CURL_START_BELOW_MARGIN;
+          if (arm.endpoint === 'extended' && measured > CURL_FLEXED_DEGREES && !wristBelowElbow) {
+            arm.valid = false;
+            palmAboveElbow = true;
+          }
+          if (measured >= CURL_EXTENDED_DEGREES && !wristBelowElbow) {
+            if (arm.endpoint === null) waitingForLoweredStart = true;
+            else palmAboveElbow = true;
+            arm.candidate = null;
+            arm.candidateFrames = 0;
+            continue;
+          }
+          const result = observeArm(arm, measured, CURL_FLEXED_DEGREES, CURL_EXTENDED_DEGREES, base, 3);
           counted ||= result === 'counted';
           rejected ||= result === 'invalid-cycle';
         }
         const reps = arms.left.reps + arms.right.reps;
         const anyBent = arms.left.endpoint === 'flexed' || arms.right.endpoint === 'flexed';
         const phase = counted ? 'Rep complete' : anyBent ? 'Lower with control' : 'Ready';
-        const cue = rejected ? 'Keep your torso steady' : anyBent ? 'Extend your arm smoothly' : 'Curl up without swinging';
-        return output(reps, phase, cue, angleReadout);
+        const cue = rejected
+          ? 'Keep your torso steady'
+          : visibleArms < 2 ? 'Keep both elbows and wrists visible to the camera'
+            : waitingForLoweredStart ? 'Start with your hands below your elbows and arms extended'
+              : palmAboveElbow ? 'Keep your palm below your elbow until the curl reaches 70°'
+                : anyBent ? 'Lower with control; finish at 145° extension'
+                  : 'Curl to 70° or less, then extend fully';
+        return output(reps, phase, cue, angleReadout, { leftReps: arms.left.reps, rightReps: arms.right.reps });
       }
 
       if (exerciseId === 'tricep') {

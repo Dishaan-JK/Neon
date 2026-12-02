@@ -1,7 +1,17 @@
 <script>
-  import { onDestroy, onMount, tick } from 'svelte';
-  import { nativeCall } from './lib/native.js';
-  import { startPoseMonitor } from './lib/monitor.js';
+  import { onDestroy, onMount } from 'svelte';
+  import AuthView from './lib/components/AuthView.svelte';
+  import CoachChat from './lib/components/CoachChat.svelte';
+  import HistoryModal from './lib/components/HistoryModal.svelte';
+  import HomeView from './lib/components/HomeView.svelte';
+  import LiveSession from './lib/components/LiveSession.svelte';
+  import { askCoach, loadCoachModel, unloadCoachModel } from './lib/coach-client.js';
+  import { createProfile, getProfileState, signIn, signOut } from './lib/profile-store.js';
+  import { getModelFile, getModelStatus, importModel, removeModel } from './lib/model-store.js';
+  import { saveWorkout, listWorkouts } from './lib/workout-store.js';
+  import { createWorkoutSession, validatePrescription } from './lib/workout-session.js';
+  import { createVoiceClient } from './lib/voice-client.js';
+  import { applyTheme, readTheme } from './lib/theme-store.js';
 
   const exercises = [
     { id: 'curl', name: 'Bicep curls', detail: 'Keep your body still', tag: 'ARMS', icon: 'curl' },
@@ -13,185 +23,495 @@
   let authMode = 'login';
   let hasAccount = false;
   let displayName = '';
-  let inputName = '';
-  let pin = '';
+  let theme = readTheme();
   let authError = '';
+  let authBusy = false;
+  let homeNotice = '';
   let selectedExercise = 'curl';
+  let selected;
   let cameraError = '';
   let monitorStatus = 'Starting camera';
-  let monitorState = { reps: 0, phase: 'Get ready', cue: 'Stand where your full movement is visible', degrees: null };
-  let videoElement;
-  let canvasElement;
-  let monitorController;
+  let monitorState = { reps: 0, leftReps: 0, rightReps: 0, phase: 'Get ready', cue: 'Stand where your full movement is visible', degrees: null };
+  let leftRepsAtSetStart = 0;
+  let rightRepsAtSetStart = 0;
+  let plannedSets = 3;
+  let repsPerSet = 10;
+  let workoutSession;
+  let sessionProgress = { phase: 'waiting', currentSet: 1, plannedSets: 3, targetRepsPerSet: 10, repsThisSet: 0, totalReps: 0, completedSets: 0, countdownValue: 0, restSeconds: 30 };
+  let cameraReady = false;
+  let voiceReady = false;
+  let voiceClient;
+  let voiceEnabled = true;
+  let voiceStatus = 'idle';
+  let voiceBackend = '';
+  let voiceFallbackReason = '';
+  let voiceProgress = 0;
+  let voiceProgressLabel = '';
+  let voiceError = '';
+  let voicePlaybackStatus = '';
+  let lastSpokenCountdown = 0;
+  let sessionRunId = 0;
   let sessionStartedAt = 0;
-  let sessionGeneration = 0;
   let elapsedSeconds = 0;
   let timer;
+  let finishingSession = false;
   let localModel = { installed: false, loaded: false, fileName: '', sizeBytes: 0 };
   let modelModal = false;
   let modelBusy = false;
   let modelProgress = null;
   let modelError = '';
-  let coachNote = '';
+  let coachOpen = false;
+  let coachMessages = [];
+  let coachError = '';
   let coachBusy = false;
+  let coachRequestId = 0;
   let recentWorkouts = [];
+  let historyModal = false;
+  let modelInput;
 
   $: selected = exercises.find((exercise) => exercise.id === selectedExercise) ?? exercises[0];
+  $: currentSetLeftReps = Math.max(0, (monitorState.leftReps ?? 0) - leftRepsAtSetStart);
+  $: currentSetRightReps = Math.max(0, (monitorState.rightReps ?? 0) - rightRepsAtSetStart);
   $: elapsedLabel = `${String(Math.floor(elapsedSeconds / 60)).padStart(2, '0')}:${String(elapsedSeconds % 60).padStart(2, '0')}`;
+  $: coachContext = {
+    exerciseId: selected.id,
+    exerciseName: selected.name,
+    totalReps: sessionProgress.totalReps ?? 0,
+    completedSets: sessionProgress.completedSets ?? 0,
+    plannedSets: sessionProgress.plannedSets ?? plannedSets,
+    targetRepsPerSet: sessionProgress.targetRepsPerSet ?? repsPerSet,
+    currentSet: sessionProgress.currentSet ?? 1,
+    repsThisSet: sessionProgress.repsThisSet ?? 0,
+    setReps: sessionProgress.phase === 'active' && sessionProgress.repsThisSet > 0
+      ? [...(sessionProgress.completedSetReps ?? []), sessionProgress.repsThisSet]
+      : [...(sessionProgress.completedSetReps ?? [])],
+    leftArmReps: currentSetLeftReps,
+    rightArmReps: currentSetRightReps,
+    averagePace: elapsedSeconds > 0 ? Number(((sessionProgress.totalReps ?? 0) * 60 / elapsedSeconds).toFixed(1)) : null,
+    phase: sessionProgress.phase,
+    elapsedSeconds,
+    elapsedLabel,
+    cue: monitorState.cue,
+  };
 
   onMount(() => {
     window.__neonHandleBack = () => {
-      if (modelModal) {
-        modelModal = false;
-        return true;
-      }
-      if (screen === 'monitor') {
-        void stopSession(true);
-        return true;
-      }
+      if (modelModal) { modelModal = false; return true; }
+      if (coachOpen) { closeCoach(); return true; }
+      if (screen === 'monitor') { void stopSession(true); return true; }
       return false;
     };
     void initialize();
     return () => { delete window.__neonHandleBack; };
   });
 
+  onDestroy(() => {
+    clearInterval(timer);
+    voiceClient?.dispose();
+  });
+
   async function initialize() {
     try {
-      const session = await nativeCall('getSession');
-      hasAccount = session.hasAccount;
-      displayName = session.displayName ?? '';
-      if (session.authenticated) screen = 'home';
+      const profile = await getProfileState();
+      hasAccount = profile.hasAccount;
+      displayName = profile.displayName;
+      if (profile.authenticated) screen = 'home';
       else if (!hasAccount) authMode = 'register';
-      recentWorkouts = (await nativeCall('getWorkouts')).items;
+      if (profile.authenticated) recentWorkouts = await listWorkouts();
       await refreshModelStatus();
     } catch (error) {
-      authError = error.message;
+      authError = error.message || 'Browser storage could not be opened.';
     }
   }
 
-  onDestroy(() => {
-    monitorController?.stop();
-    clearInterval(timer);
-  });
-
   async function refreshModelStatus() {
-    try { localModel = await nativeCall('getModelStatus'); }
-    catch { localModel = { installed: false, loaded: false, fileName: '', sizeBytes: 0 }; }
+    try { localModel = { ...(await getModelStatus()), loaded: localModel.loaded }; }
+    catch (error) { modelError = error.message || 'Model storage could not be opened.'; }
   }
 
   async function submitAuth(event) {
-    event.preventDefault();
+    const { name, pin } = event.detail;
+    authBusy = true;
     authError = '';
     try {
-      const session = authMode === 'register'
-        ? await nativeCall('register', { name: inputName.trim(), pin })
-        : await nativeCall('login', { pin });
-      displayName = session.displayName;
+      const profile = authMode === 'register' ? await createProfile(name, pin) : await signIn(pin);
+      displayName = profile.displayName;
       hasAccount = true;
-      pin = '';
-      screen = 'home';
-      recentWorkouts = (await nativeCall('getWorkouts')).items;
+      recentWorkouts = await listWorkouts();
       await refreshModelStatus();
+      screen = 'home';
     } catch (error) {
-      authError = error.message;
+      authError = error.message || 'The local profile could not be opened.';
+    } finally {
+      authBusy = false;
     }
   }
 
-  async function signOut() {
-    await stopSession(false);
-    await nativeCall('logout');
-    displayName = '';
-    inputName = '';
-    authMode = 'login';
-    screen = 'auth';
+  async function signOutUser() {
+    if (localModel.loaded) await unloadModel();
+    try {
+      await signOut();
+      displayName = '';
+      authMode = 'login';
+      screen = 'auth';
+    } catch (error) {
+      homeNotice = error.message || 'Could not sign out of this local profile.';
+    }
   }
 
-  async function startSession() {
-    const generation = ++sessionGeneration;
-    cameraError = '';
-    coachNote = '';
-    monitorState = { reps: 0, phase: 'Get ready', cue: 'Stand where your full movement is visible', degrees: null };
-    screen = 'monitor';
-    await tick();
+  function changeTheme(event) {
+    theme = applyTheme(event.detail.theme);
+  }
+
+  function startSession() {
     try {
-      const controller = await startPoseMonitor(
-        videoElement,
-        canvasElement,
-        selectedExercise,
-        (state) => { monitorState = state; },
-        (status) => { monitorStatus = status; },
-      );
-      if (generation !== sessionGeneration) {
-        controller.stop();
+      ({ plannedSets, targetRepsPerSet: repsPerSet } = validatePrescription(plannedSets, repsPerSet));
+    } catch (error) {
+      homeNotice = error.message;
+      return;
+    }
+    cameraError = '';
+    homeNotice = '';
+    closeCoach();
+    modelError = '';
+    monitorStatus = 'Requesting camera access';
+    monitorState = { reps: 0, leftReps: 0, rightReps: 0, phase: 'Get ready', cue: 'Stand where your full movement is visible', degrees: null };
+    workoutSession = createWorkoutSession(plannedSets, repsPerSet);
+    sessionProgress = workoutSession.snapshot();
+    leftRepsAtSetStart = 0;
+    rightRepsAtSetStart = 0;
+    cameraReady = false;
+    voiceReady = false;
+    voiceEnabled = true;
+    voiceStatus = 'loading';
+    voiceBackend = '';
+    voiceFallbackReason = '';
+    voiceProgress = 0;
+    voiceProgressLabel = '';
+    voiceError = '';
+    voicePlaybackStatus = 'Voice output has not been checked in this session.';
+    lastSpokenCountdown = 0;
+    const runId = ++sessionRunId;
+    sessionStartedAt = 0;
+    elapsedSeconds = 0;
+    clearInterval(timer);
+    screen = 'monitor';
+    voiceClient?.dispose();
+    const client = makeVoiceClient(runId);
+    voiceClient = client;
+    const audioReadyPromise = client.activateAudio();
+    audioReadyPromise.then((ready) => {
+      if (runId === sessionRunId && voiceClient === client && !ready) {
+        voiceStatus = 'error';
+        voiceError = 'Audio playback is unavailable in this browser. Continue without voice.';
+      }
+    });
+    client.initialize().then(async ({ backend, fallbackReason }) => {
+      if (runId !== sessionRunId || voiceClient !== client) return;
+      if (!(await audioReadyPromise)) {
+        voiceStatus = 'error';
+        voiceError = 'Audio playback is unavailable in this browser. Continue without voice.';
         return;
       }
-      monitorController = controller;
-      sessionStartedAt = Date.now();
-      elapsedSeconds = 0;
-      clearInterval(timer);
-      timer = setInterval(() => { elapsedSeconds = Math.floor((Date.now() - sessionStartedAt) / 1000); }, 1000);
-    } catch (error) {
-      if (generation !== sessionGeneration) return;
-      cameraError = error.message || 'Camera could not start. Check the camera permission and try again.';
-      monitorStatus = 'Camera unavailable';
-    }
+      voiceBackend = backend;
+      voiceFallbackReason = fallbackReason;
+      voiceReady = true;
+      voiceStatus = 'ready';
+      maybeBeginWorkout();
+    }).catch((error) => {
+      if (runId !== sessionRunId || voiceClient !== client) return;
+      voiceStatus = 'error';
+      voiceError = error.message || 'Kokoro could not load. Check your connection or continue without voice.';
+    });
   }
 
   async function stopSession(save = true) {
-    sessionGeneration += 1;
-    monitorController?.stop();
-    monitorController = null;
+    if (finishingSession) return;
+    finishingSession = true;
     clearInterval(timer);
+    sessionRunId += 1;
+    closeCoach();
+    voiceClient?.dispose();
+    voiceClient = undefined;
     if (save && sessionStartedAt) {
-      const duration = Math.max(1, Math.floor((Date.now() - sessionStartedAt) / 1000));
+      const result = workoutSession?.result() ?? { plannedSets, targetRepsPerSet: repsPerSet, completedSets: 0, totalReps: 0, setReps: [], completed: false };
       try {
-        await nativeCall('saveWorkout', {
+        const durationSeconds = Math.max(1, Math.floor((Date.now() - sessionStartedAt) / 1000));
+        await saveWorkout({
           exerciseId: selectedExercise,
           exerciseName: selected.name,
-          reps: monitorState.reps,
-          durationSeconds: duration,
+          reps: result.totalReps,
+          sets: result.completedSets,
+          plannedSets: result.plannedSets,
+          targetRepsPerSet: result.targetRepsPerSet,
+          setReps: result.setReps,
+          completed: result.completed,
+          leftReps: monitorState.leftReps ?? null,
+          rightReps: monitorState.rightReps ?? null,
+          durationSeconds,
         });
-        recentWorkouts = (await nativeCall('getWorkouts')).items;
+        recentWorkouts = await listWorkouts();
+        homeNotice = 'Workout saved on this browser.';
       } catch (error) {
-        cameraError = `Session ended, but it could not be saved: ${error.message}`;
+        homeNotice = `Session ended with ${result.totalReps} reps and ${result.completedSets}/${result.plannedSets} sets completed, but it could not be saved: ${error.message}`;
       }
     }
     sessionStartedAt = 0;
+    workoutSession = undefined;
+    voiceStatus = 'idle';
+    voiceBackend = '';
+    voiceFallbackReason = '';
     if (screen === 'monitor') screen = 'home';
+    finishingSession = false;
   }
 
-  async function askLocalCoach() {
-    if (!localModel.loaded) {
-      modelModal = true;
+  function makeVoiceClient(runId) {
+    let client;
+    client = createVoiceClient({
+      onProgress: ({ progress, stage }) => {
+        if (runId === sessionRunId && voiceClient === client) {
+          voiceProgress = Math.round(progress * 100);
+          voiceProgressLabel = stage || '';
+        }
+      },
+      onBackend: ({ backend, fallbackReason }) => {
+        if (runId !== sessionRunId || voiceClient !== client) return;
+        voiceBackend = backend;
+        voiceFallbackReason = fallbackReason || '';
+      },
+      onError: (message) => {
+        if (runId !== sessionRunId || voiceClient !== client) return;
+        voiceError = message;
+        voicePlaybackStatus = `Voice output failed: ${message}`;
+        if (voiceStatus === 'ready') voiceStatus = 'error';
+      },
+      onPlayback: (event) => {
+        if (runId !== sessionRunId || voiceClient !== client) return;
+        const backendLabel = event.backend === 'webgpu' ? 'GPU' : event.backend === 'system' ? 'device voice' : 'CPU';
+        if (event.stage === 'audio-ready') {
+          voicePlaybackStatus = `Speech generated · ${event.durationSeconds.toFixed(1)} sec · peak ${event.peak}`;
+        } else if (event.stage === 'started') {
+          voicePlaybackStatus = `Audio sent to playback · ${backendLabel}`;
+        } else if (event.stage === 'finished') {
+          voicePlaybackStatus = 'Audio playback finished.';
+        } else if (event.stage === 'system-requested') {
+          voicePlaybackStatus = 'Device speech request started.';
+        }
+      },
+    });
+    return client;
+  }
+
+  async function testVoice() {
+    const client = voiceClient;
+    const runId = sessionRunId;
+    if (!client || !voiceEnabled || voiceStatus !== 'ready') return;
+    voicePlaybackStatus = 'Starting voice check…';
+    if (!(await client.activateAudio())) {
+      if (runId === sessionRunId && voiceClient === client) {
+        voicePlaybackStatus = 'Audio playback is blocked. Check the system output, then retry.';
+      }
       return;
     }
-    modelError = '';
-    coachNote = '';
-    coachBusy = true;
-    try {
-      const result = await nativeCall('coach', {
-        exercise: selected.name,
-        reps: monitorState.reps,
-        cue: monitorState.cue,
-      });
-      coachNote = result.text;
-    } catch (error) {
-      modelError = error.message;
-    } finally {
-      coachBusy = false;
+    if (runId !== sessionRunId || voiceClient !== client) return;
+    client.say('Set complete! Take a break for 30 seconds. Great work!');
+  }
+
+  function maybeBeginWorkout() {
+    if (!workoutSession || !cameraReady || !voiceReady || sessionProgress.phase !== 'waiting') return;
+    const now = Date.now();
+    sessionStartedAt = now;
+    clearInterval(timer);
+    timer = setInterval(() => {
+      const tickAt = Date.now();
+      const seconds = Math.floor((tickAt - sessionStartedAt) / 1000);
+      if (seconds !== elapsedSeconds) elapsedSeconds = seconds;
+      if (!workoutSession || screen !== 'monitor') return;
+      applySessionEvents(workoutSession.tick(tickAt));
+    }, 100);
+    applySessionEvents(workoutSession.begin(now, monitorState.reps));
+  }
+
+  function applySessionEvents(events = []) {
+    if (!workoutSession) return;
+    for (const event of events) {
+      if (event.type === 'rep' && voiceEnabled) voiceClient?.say(`${event.count}!`);
+      if (event.type === 'set-complete' && voiceEnabled) {
+        voiceClient?.say(event.finalSet
+          ? 'Set complete! Workout complete. Great work!'
+          : 'Set complete! Take a break for 30 seconds. Great work!');
+      }
+      if (event.type === 'set-started') {
+        leftRepsAtSetStart = monitorState.leftReps ?? 0;
+        rightRepsAtSetStart = monitorState.rightReps ?? 0;
+      }
+    }
+    sessionProgress = workoutSession.snapshot(Date.now());
+    if (sessionProgress.phase === 'countdown') {
+      if (sessionProgress.countdownValue && sessionProgress.countdownValue !== lastSpokenCountdown) {
+        if (voiceEnabled) voiceClient?.say(`${sessionProgress.countdownValue}!`);
+        lastSpokenCountdown = sessionProgress.countdownValue;
+      }
+    } else {
+      lastSpokenCountdown = 0;
     }
   }
 
-  async function chooseModel() {
-    modelError = '';
-    modelBusy = true;
-    modelProgress = { percent: 0, label: 'Opening files' };
+  function handlePoseState(state) {
+    monitorState = state;
+    if (sessionProgress.phase !== 'active') {
+      leftRepsAtSetStart = state.leftReps ?? 0;
+      rightRepsAtSetStart = state.rightReps ?? 0;
+    }
+    if (workoutSession) applySessionEvents(workoutSession.observeReps(state.reps, Date.now()));
+  }
+
+  function handleMonitorStatus(status) {
+    monitorStatus = status;
+    if (status.startsWith('Monitoring on this device')) {
+      cameraReady = true;
+      maybeBeginWorkout();
+    }
+  }
+
+  function continueWithoutVoice() {
+    voiceClient?.dispose();
+    voiceClient = undefined;
+    voiceReady = true;
+    voiceEnabled = false;
+    voiceStatus = 'off';
+    voiceBackend = '';
+    voiceFallbackReason = '';
+    if (!voiceError) voiceError = 'Speech is off for this session.';
+    maybeBeginWorkout();
+  }
+
+  function toggleVoice() {
+    if (voiceEnabled) {
+      voiceEnabled = false;
+      voiceClient?.setMuted(true);
+      return;
+    }
+    voiceEnabled = true;
+    voiceError = '';
+    if (voiceClient) {
+      const client = voiceClient;
+      const runId = sessionRunId;
+      client.activateAudio().then((ready) => {
+        if (runId !== sessionRunId || voiceClient !== client || ready) return;
+        voiceEnabled = false;
+        voiceStatus = 'error';
+        voiceError = 'Audio playback is unavailable in this browser.';
+        client.setMuted(true);
+      });
+      voiceClient.setMuted(false);
+      return;
+    }
+    const runId = sessionRunId;
+    voiceStatus = 'loading';
+    voiceProgress = 0;
+    voiceProgressLabel = '';
+    const client = makeVoiceClient(runId);
+    voiceClient = client;
+    const audioReadyPromise = client.activateAudio();
+    audioReadyPromise.then((ready) => {
+      if (runId === sessionRunId && voiceClient === client && !ready) {
+        voiceStatus = 'error';
+        voiceError = 'Audio playback is unavailable in this browser.';
+      }
+    });
+    client.initialize().then(async ({ backend, fallbackReason }) => {
+      if (runId !== sessionRunId || voiceClient !== client) return;
+      if (!(await audioReadyPromise)) {
+        voiceEnabled = false;
+        voiceStatus = 'error';
+        voiceError = 'Audio playback is unavailable in this browser.';
+        client.setMuted(true);
+        return;
+      }
+      voiceBackend = backend;
+      voiceFallbackReason = fallbackReason;
+      voiceReady = true;
+      voiceStatus = 'ready';
+      maybeBeginWorkout();
+    }).catch((error) => {
+      if (runId !== sessionRunId || voiceClient !== client) return;
+      voiceEnabled = false;
+      voiceStatus = 'error';
+      voiceError = error.message || 'Voice model could not be loaded.';
+    });
+  }
+
+  function readyForNextSet() {
+    if (!workoutSession || sessionProgress.phase !== 'ready') return;
+    voiceClient?.activateAudio();
+    applySessionEvents(workoutSession.readyForNextSet(Date.now(), monitorState.reps));
+  }
+
+  function openCoach() {
+    coachOpen = true;
+    coachError = '';
+    coachMessages = [];
+    if (!localModel.loaded) return;
+    const conversation = [{ role: 'user', content: 'Review my workout so far. Assess the reps, sets compared with the plan, and elapsed time, then suggest one next step.' }];
+    coachMessages = conversation;
+    const requestId = ++coachRequestId;
+    void requestCoachReply(conversation, { ...coachContext }, requestId);
+  }
+
+  function closeCoach() {
+    coachOpen = false;
+    coachBusy = false;
+    coachRequestId += 1;
+  }
+
+  async function requestCoachReply(conversation, context, requestId) {
+    coachBusy = true;
+    coachError = '';
     try {
-      await nativeCall('selectModel', {}, (progress) => { modelProgress = progress; });
-      await refreshModelStatus();
+      const answer = await askCoach({ context, messages: conversation });
+      if (requestId === coachRequestId && coachOpen) coachMessages = [...conversation, { role: 'assistant', content: answer }];
+    } catch (error) {
+      if (requestId === coachRequestId && coachOpen) {
+        coachError = error.message || 'The local coach could not answer.';
+        if (error.workerStopped) localModel = { ...localModel, loaded: false };
+      }
+    } finally {
+      if (requestId === coachRequestId) coachBusy = false;
+    }
+  }
+
+  function sendCoachMessage(event) {
+    const content = String(event.detail?.message ?? '').trim();
+    if (!content || coachBusy || !localModel.loaded) return;
+    const conversation = [...coachMessages, { role: 'user', content }];
+    coachMessages = conversation;
+    const requestId = ++coachRequestId;
+    void requestCoachReply(conversation, { ...coachContext }, requestId);
+  }
+
+  function openCoachModelSetup() {
+    closeCoach();
+    modelModal = true;
+    modelError = '';
+    void refreshModelStatus();
+  }
+
+  function chooseModel() { modelInput?.click(); }
+
+  async function importSelectedModel(event) {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = '';
+    if (!file) return;
+    modelBusy = true;
+    modelError = '';
+    modelProgress = { percent: 2, label: 'Opening selected model' };
+    try {
+      if (localModel.loaded && !(await unloadModel())) throw new Error('Unload the current model before replacing it.');
+      localModel = await importModel(file, (progress) => { modelProgress = progress; });
       modelProgress = null;
     } catch (error) {
-      modelError = error.message;
+      modelError = error.message || 'The model could not be imported.';
       modelProgress = null;
     } finally {
       modelBusy = false;
@@ -199,160 +519,90 @@
   }
 
   async function loadModel() {
-    modelError = '';
     modelBusy = true;
+    modelError = '';
+    modelProgress = { percent: 20, label: 'Preparing the browser inference runtime' };
     try {
-      await nativeCall('loadModel');
-      await refreshModelStatus();
+      const file = await getModelFile();
+      await loadCoachModel(file, (label) => { modelProgress = { percent: 72, label }; });
+      localModel = { ...localModel, loaded: true };
+      modelProgress = null;
     } catch (error) {
-      modelError = error.message;
+      modelError = error.message || 'The model could not be loaded on this device.';
+      modelProgress = null;
     } finally {
       modelBusy = false;
     }
   }
 
   async function unloadModel() {
-    modelError = '';
     modelBusy = true;
+    modelError = '';
     try {
-      await nativeCall('unloadModel');
-      await refreshModelStatus();
+      await unloadCoachModel();
+      localModel = { ...localModel, loaded: false };
+      return true;
     } catch (error) {
-      modelError = error.message;
+      modelError = error.message || 'The model could not be unloaded.';
+      return false;
     } finally {
       modelBusy = false;
+    }
+  }
+
+  async function deleteModel() {
+    if (localModel.loaded && !(await unloadModel())) return;
+    try {
+      await removeModel();
+      localModel = { installed: false, loaded: false, fileName: '', sizeBytes: 0 };
+    } catch (error) {
+      modelError = error.message || 'The imported model could not be removed.';
     }
   }
 </script>
 
 <svelte:head>
-  <meta name="color-scheme" content="dark" />
+  <meta name="color-scheme" content={theme} />
 </svelte:head>
 
 {#if screen === 'auth'}
-  <main class="auth-screen">
-    <div class="brand-lockup"><span class="brand-mark">N</span><span>NEON <i>FORM COACH</i></span></div>
-    <section class="auth-content">
-      <p class="eyebrow">YOUR TRAINING, ON YOUR DEVICE</p>
-      <h1>{authMode === 'register' ? 'Create your profile' : 'Welcome back'}</h1>
-      <p class="subtle auth-copy">A simple workout coach that keeps your camera and sessions on this phone.</p>
-      <form on:submit={submitAuth} class="auth-form">
-        {#if authMode === 'register'}
-          <label for="name">Name</label>
-          <input id="name" bind:value={inputName} maxlength="32" autocomplete="name" placeholder="What should we call you?" required />
-        {/if}
-        <label for="pin">{authMode === 'register' ? 'Create a 4 to 12 digit PIN' : 'Your PIN'}</label>
-        <input id="pin" bind:value={pin} type="password" inputmode="numeric" pattern="[0-9]{4,12}" minlength="4" maxlength="12" autocomplete="current-password" placeholder="••••" required />
-        {#if authError}<p class="inline-error" role="alert">{authError}</p>{/if}
-        <button class="button primary wide" type="submit">{authMode === 'register' ? 'Create profile' : 'Sign in'} <span>→</span></button>
-      </form>
-      {#if !hasAccount || authMode === 'register'}
-        <button class="text-button auth-switch" on:click={() => { authMode = authMode === 'register' ? 'login' : 'register'; authError = ''; }}>
-          {authMode === 'register' ? 'I already have a profile' : 'Set up a local profile'}
-        </button>
-      {/if}
-      <p class="privacy-note"><span class="status-dot"></span> No account or workout data leaves this device.</p>
-    </section>
-    <div class="auth-foot">MOVE WELL. BUILD STEADILY.</div>
-  </main>
+  <AuthView {authMode} {hasAccount} {authError} busy={authBusy} on:submit={submitAuth} on:toggle={() => { authMode = authMode === 'register' ? 'login' : 'register'; authError = ''; }} />
 {:else if screen === 'home'}
-  <main class="app-screen home-screen">
-    <header class="topbar">
-      <div class="brand-lockup compact"><span class="brand-mark">N</span><span>NEON <i>FORM COACH</i></span></div>
-      <button class="avatar-button" aria-label="Sign out" title="Sign out" on:click={signOut}>{displayName.slice(0, 1).toUpperCase() || 'N'}</button>
-    </header>
-    <section class="home-heading">
-      <p class="eyebrow">GOOD TO SEE YOU{displayName ? `, ${displayName.toUpperCase()}` : ''}</p>
-      <h1>What are we<br />working on?</h1>
-      <p class="subtle">Choose a movement to begin your session.</p>
-    </section>
-
-    <section class="exercise-list" aria-label="Choose an exercise">
-      {#each exercises as exercise}
-        <button class:chosen={selectedExercise === exercise.id} class="exercise-option" on:click={() => selectedExercise = exercise.id} aria-pressed={selectedExercise === exercise.id}>
-          <span class="exercise-symbol" aria-hidden="true">
-            {#if exercise.icon === 'curl'}<svg viewBox="0 0 32 32"><path d="M8 8c2-2 5-1 6 1l3 5 3-2 4 5-6 4c-3 2-7 1-9-2l-4-6 3-5Z"/><path d="m17 14 4-4 4 4"/></svg>
-            {:else if exercise.icon === 'squat'}<svg viewBox="0 0 32 32"><circle cx="16" cy="6" r="3"/><path d="m14 11 4 6-3 5-7 2m10-7 5 4 2 7m-11-11-5 3-4-2"/></svg>
-            {:else}<svg viewBox="0 0 32 32"><circle cx="16" cy="6" r="3"/><path d="M16 10v10m0-7 7-7m-7 7-6-5m6 12-5 7m5-7 5 7"/><path d="M22 4h5"/></svg>{/if}
-          </span>
-          <span class="exercise-copy"><span class="exercise-tag">{exercise.tag}</span><strong>{exercise.name}</strong><small>{exercise.detail}</small></span>
-          <span class="radio-indicator" aria-hidden="true"><span></span></span>
-        </button>
-      {/each}
-    </section>
-
-    <button class="model-summary" on:click={() => { modelModal = true; refreshModelStatus(); }}>
-      <span class="model-icon">✳</span>
-      <span><strong>On-device coach</strong><small>{localModel.loaded ? 'Local model ready' : localModel.installed ? 'Model imported · tap to load' : 'Add a GGUF model for AI tips'}</small></span>
-      <span class="summary-action">{localModel.loaded ? 'READY' : 'SET UP'}</span>
-    </button>
-
-    {#if recentWorkouts.length}
-      <section class="recent-session">
-        <div><p class="eyebrow">LAST SESSION</p><strong>{recentWorkouts[0].exerciseName}</strong><small>{recentWorkouts[0].reps} reps <span>·</span> {Math.floor(recentWorkouts[0].durationSeconds / 60)} min</small></div>
-        <span class="recent-count">{String(recentWorkouts[0].reps).padStart(2, '0')}</span>
-      </section>
-    {/if}
-
-    <div class="home-action"><button class="button primary wide start-button" on:click={startSession}>Start session <span>→</span></button><p class="camera-hint">Camera runs only while you monitor a set.</p></div>
-  </main>
+  <HomeView {displayName} {exercises} {selectedExercise} {recentWorkouts} {homeNotice} model={localModel} {theme} bind:plannedSets bind:repsPerSet on:themechange={changeTheme} on:choose={(event) => selectedExercise = event.detail.id} on:start={startSession} on:signout={signOutUser} on:openhistory={() => historyModal = true} on:openmodel={() => { modelModal = true; modelError = ''; void refreshModelStatus(); }} />
 {:else}
-  <main class="app-screen monitor-screen">
-    <header class="monitor-topbar">
-      <button class="back-button" aria-label="End session" on:click={() => stopSession(true)}>←</button>
-      <div><span class="exercise-tag">LIVE SESSION</span><strong>{selected.name}</strong></div>
-      <span class="recording-indicator"><i></i> LIVE</span>
-    </header>
-
-    <section class="camera-stage" aria-label="Live camera monitoring">
-      <video bind:this={videoElement} class="camera-video" autoplay muted playsinline></video>
-      <canvas bind:this={canvasElement} class="pose-canvas"></canvas>
-      {#if !monitorController}<div class="camera-placeholder"><span class="camera-ring">✳</span><strong>{cameraError ? 'Camera not ready' : monitorStatus}</strong><small>{cameraError || 'Allow access to start live pose monitoring.'}</small></div>{/if}
-      <div class="camera-badge"><span class="status-dot"></span>{monitorStatus}</div>
-    </section>
-
-    {#if cameraError}<div class="session-error" role="alert">{cameraError}</div>{/if}
-
-    <section class="live-stats">
-      <div class="rep-stat"><span class="eyebrow">REPS</span><strong>{String(monitorState.reps).padStart(2, '0')}</strong></div>
-      <div class="stat-divider"></div>
-      <div class="phase-stat"><span class="eyebrow">MOVEMENT</span><strong>{monitorState.phase}</strong><small>{elapsedLabel} elapsed</small></div>
-      {#if monitorState.degrees !== null}<div class="angle-stat"><strong>{monitorState.degrees}°</strong><small>joint angle</small></div>{/if}
-    </section>
-
-    <section class="cue-strip"><span class="cue-mark">↗</span><div><span class="eyebrow">FORM CUE</span><strong>{monitorState.cue}</strong></div></section>
-
-    {#if coachNote}<section class="coach-note"><span class="model-icon">✳</span><div><span class="eyebrow">LOCAL COACH</span><p>{coachNote}</p></div></section>{/if}
-    {#if modelError}<p class="inline-error model-inline-error" role="alert">{modelError}</p>{/if}
-
-    <div class="monitor-actions">
-      <button class="button secondary" on:click={askLocalCoach} disabled={coachBusy}>{coachBusy ? 'Thinking…' : '✳  Ask coach'}</button>
-      <button class="button finish-button" on:click={() => stopSession(true)}>Finish session</button>
-    </div>
-    <p class="privacy-note centered"><span class="status-dot"></span> Video is processed on this phone and never saved.</p>
-  </main>
+  <LiveSession {selected} {monitorState} {elapsedLabel} {cameraError} {monitorStatus} {coachBusy} {modelError} {currentSetLeftReps} {currentSetRightReps} {sessionProgress} {voiceEnabled} {voiceStatus} {voiceBackend} {voiceFallbackReason} {voiceProgress} {voiceProgressLabel} {voiceError} {voicePlaybackStatus} isBicepCurl={selected.id === 'curl'} modelLoaded={localModel.loaded} onPoseState={handlePoseState} onMonitorStatus={handleMonitorStatus} onCameraError={(error) => { cameraError = error; monitorStatus = 'Camera unavailable'; cameraReady = false; }} on:ready={readyForNextSet} on:continueSilent={continueWithoutVoice} on:voiceToggle={toggleVoice} on:voiceTest={testVoice} on:finish={() => stopSession(true)} on:ask={openCoach} />
 {/if}
 
 {#if modelModal}
-  <div class="modal-backdrop" role="presentation">
+  <div class="modal-backdrop" role="presentation" on:click={(event) => { if (event.target === event.currentTarget) modelModal = false; }}>
     <dialog open class="model-modal" aria-modal="true" aria-labelledby="model-title">
       <button class="modal-close" aria-label="Close" on:click={() => modelModal = false}>×</button>
       <span class="model-icon large">✳</span>
       <p class="eyebrow">PRIVATE BY DESIGN</p>
       <h2 id="model-title">Local coach model</h2>
-      <p class="subtle">Import a chat-compatible GGUF file. The model runs on this phone with llama.cpp; workout tracking works without it.</p>
-      {#if localModel.installed}<div class="model-file"><strong>{localModel.fileName || 'Model imported'}</strong><small>{(localModel.sizeBytes / 1024 / 1024).toFixed(0)} MB{localModel.loaded ? ' · loaded in memory' : ''}</small></div>{/if}
-      {#if modelProgress}<div class="progress-line"><span style={`width:${modelProgress.percent || 8}%`}></span></div><small class="subtle">{modelProgress.label || 'Importing model…'}</small>{/if}
+      <p class="subtle">Import a chat-compatible GGUF. It runs in your browser using WebAssembly; the coach receives exercise, reps, and the current form cue, never camera frames.</p>
+      {#if localModel.installed}<div class="model-file"><strong>{localModel.fileName || 'Model imported'}</strong><small>{(localModel.sizeBytes / 1024 / 1024).toFixed(0)} MB{localModel.loaded ? ' · loaded in memory' : ' · saved in this browser'}</small></div>{/if}
+      {#if modelProgress}<div class="progress-line"><span style={`width:${modelProgress.percent || 12}%`}></span></div><small class="subtle">{modelProgress.label || 'Working with local model…'}</small>{/if}
       {#if modelError}<p class="inline-error" role="alert">{modelError}</p>{/if}
       {#if localModel.loaded}
         <button class="button secondary wide" on:click={unloadModel} disabled={modelBusy}>{modelBusy ? 'Unloading…' : 'Unload model'}</button>
       {:else if localModel.installed}
         <button class="button primary wide" on:click={loadModel} disabled={modelBusy}>{modelBusy ? 'Loading model…' : 'Load local model'}</button>
         <button class="text-button wide modal-secondary" on:click={chooseModel} disabled={modelBusy}>Choose a different GGUF</button>
+        <button class="text-button wide modal-secondary remove-model" on:click={deleteModel} disabled={modelBusy}>Remove imported model</button>
       {:else}
         <button class="button primary wide" on:click={chooseModel} disabled={modelBusy}>{modelBusy ? 'Importing…' : 'Choose GGUF file'}</button>
       {/if}
-      <p class="privacy-note centered"><span class="status-dot"></span> Prompts and camera frames stay on this device.</p>
+      <p class="privacy-note centered"><span class="status-dot"></span> Prompts and model stay on this device.</p>
+      <input bind:this={modelInput} class="visually-hidden" type="file" accept=".gguf,application/octet-stream" aria-label="Choose GGUF model file" on:change={importSelectedModel} />
     </dialog>
   </div>
+{/if}
+
+{#if historyModal}
+  <HistoryModal workouts={recentWorkouts} on:close={() => historyModal = false} />
+{/if}
+
+{#if coachOpen}
+  <CoachChat {coachContext} {coachMessages} {coachBusy} {coachError} modelLoaded={localModel.loaded} on:send={sendCoachMessage} on:close={closeCoach} on:setupmodel={openCoachModelSetup} />
 {/if}

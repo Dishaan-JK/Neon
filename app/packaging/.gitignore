@@ -1,0 +1,5 @@
+windows-launcher/site/
+windows-launcher/site-gzip/
+windows-launcher/src/site_assets.rs
+windows-launcher/target/
+release/
