@@ -6,6 +6,7 @@
   "scripts": {
     "build": "npm run build:web",
     "build:web": "node scripts/copy-mediapipe.mjs && node scripts/copy-wllama.mjs && node scripts/build-pose-worker.mjs && vite build",
+    "test": "node --test tests/*.test.js",
     "build:android": "npm run build:web && node scripts/sync-android.mjs",
     "dev": "node scripts/copy-mediapipe.mjs && node scripts/copy-wllama.mjs && node scripts/build-pose-worker.mjs && vite --host 0.0.0.0",
     "generate:voice-bank": "node scripts/generate-voice-bank.mjs",

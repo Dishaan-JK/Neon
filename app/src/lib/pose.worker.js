@@ -22,7 +22,7 @@ self.onmessage = async (event) => {
       fileset = await FilesetResolver.forVisionTasks(message.wasmPath);
       landmarkerOptions = {
         runningMode: 'VIDEO', numPoses: 1,
-        minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5,
+        minPoseDetectionConfidence: 0.35, minPosePresenceConfidence: 0.35, minTrackingConfidence: 0.35,
       };
       modelPath = message.modelPath;
       recoveryAttempted = false;
@@ -69,9 +69,11 @@ self.onmessage = async (event) => {
       }
       const landmarks = result.landmarks?.[0] ?? null;
       const worldLandmarks = result.worldLandmarks?.[0] ?? null;
-      const state = landmarks
-        ? tracker.update(landmarks, worldLandmarks)
-        : { reps: tracker.reps ?? 0, leftReps: tracker.leftReps ?? 0, rightReps: tracker.rightReps ?? 0, phase: 'Find your position', cue: 'Step into the camera view', degrees: null };
+      const state = tracker.update(landmarks, worldLandmarks);
+      if (!landmarks) {
+        state.leftReps = tracker.leftReps ?? 0;
+        state.rightReps = tracker.rightReps ?? 0;
+      }
       self.postMessage({ type: 'pose', landmarks, state });
     } catch (error) {
       self.postMessage({ type: 'error', message: error?.message || 'Pose tracking paused.' });

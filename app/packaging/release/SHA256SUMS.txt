@@ -1,1 +1,1 @@
-dacdf111de1855e3eaf8bce03fdc47ce5c95b9645de72b91e77c1efe35c2a4e4  app/packaging/release/NeonFormCoach.exe
+e863e868ae76099ea50cee56b07c77524280bd145e8113b4f7c0d702830e9804  NeonFormCoach.exe

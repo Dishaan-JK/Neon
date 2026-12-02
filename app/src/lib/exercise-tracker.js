@@ -18,10 +18,14 @@ const valid = (point) => point && Number.isFinite(point.x) && Number.isFinite(po
 const confidence = (point) => point?.visibility ?? 1;
 const strictConfidence = (point) => Number.isFinite(point?.visibility) ? point.visibility : 0;
 const CURL_MIN_CONFIDENCE = 0.65;
+const CURL_SIDE_MIN_CONFIDENCE = 0.45;
+const TRICEP_MIN_CONFIDENCE = 0.25;
 const CURL_FLEXED_DEGREES = 70;
 const CURL_EXTENDED_DEGREES = 145;
 // MediaPipe Pose exposes a wrist point rather than a palm-center landmark.
 const CURL_START_BELOW_MARGIN = 0.015;
+const SQUAT_MIN_HIP_DROP = 0.12;
+const SQUAT_MAX_ANKLE_LIFT = 0.07;
 
 function angle(a, b, c, aspect) {
   // Image-space angle corrects x for frame aspect ratio so joints are not
@@ -64,13 +68,25 @@ function distance3D(a, b) {
 
 function updateCameraView(state, landmarks, aspect) {
   /** Hysteresis avoids switching front/side measurement mode on one noisy frame. */
-  if (!visible(landmarks, [11, 12, 23, 24], 0.35)) return state.mode;
-  const shoulders = center(landmarks[11], landmarks[12]);
-  const hips = center(landmarks[23], landmarks[24]);
-  const shoulderSpan = Math.hypot(
-    (landmarks[11].x - landmarks[12].x) * aspect,
-    landmarks[11].y - landmarks[12].y,
-  );
+  const visibleTorsoSides = [
+    { shoulder: 11, hip: 23 },
+    { shoulder: 12, hip: 24 },
+  ].filter(({ shoulder, hip }) => visible(landmarks, [shoulder, hip], 0.35));
+  if (!visibleTorsoSides.length) return state.mode;
+  const shoulders = visible(landmarks, [11, 12], 0.35)
+    ? center(landmarks[11], landmarks[12])
+    : landmarks[visibleTorsoSides[0].shoulder];
+  const hips = visible(landmarks, [23, 24], 0.35)
+    ? center(landmarks[23], landmarks[24])
+    : landmarks[visibleTorsoSides[0].hip];
+  // An occluded far shoulder is common in profile. Treat the single visible
+  // shoulder/hip line as a side view instead of staying stuck in front mode.
+  const shoulderSpan = visible(landmarks, [11, 12], 0.35)
+    ? Math.hypot(
+      (landmarks[11].x - landmarks[12].x) * aspect,
+      landmarks[11].y - landmarks[12].y,
+    )
+    : 0;
   const torsoLength = Math.hypot(
     (shoulders.x - hips.x) * aspect,
     hips.y - shoulders.y,
@@ -164,12 +180,12 @@ function visible(landmarks, indexes, limit = 0.35) {
   return indexes.every((index) => valid(landmarks[index]) && confidence(landmarks[index]) >= limit);
 }
 
-function visibleCurlChain(landmarks, indexes) {
+function visibleCurlChain(landmarks, indexes, minimumConfidence = CURL_MIN_CONFIDENCE) {
   /** Curl tracking uses stricter confidence and in-frame bounds than drawing. */
   return indexes.every((index) => {
     const point = landmarks[index];
     return valid(point)
-      && strictConfidence(point) >= CURL_MIN_CONFIDENCE
+      && strictConfidence(point) >= minimumConfidence
       && point.x >= 0 && point.x <= 1
       && point.y >= 0 && point.y <= 1;
   });
@@ -251,7 +267,10 @@ export function createExerciseTracker(exerciseId) {
    * squat locks one side through a stable bottom-to-standing cycle.
    */
   const arms = { left: makeArm(), right: makeArm() };
-  let squat = { endpoint: null, bent: false, reps: 0, candidate: null, frames: 0, side: null };
+  let squat = {
+    endpoint: null, bent: false, reps: 0, candidate: null, frames: 0, side: null,
+    standingHipY: null, standingAnkleY: null, standingLegLength: null,
+  };
   let tricep = { endpoint: null, bent: false, reps: 0, candidate: null, candidateFrames: 0, side: null };
   let frameWidth = 640;
   let frameHeight = 480;
@@ -274,6 +293,25 @@ export function createExerciseTracker(exerciseId) {
       const aspect = frameWidth / Math.max(1, frameHeight);
       if (!landmarks?.length) {
         if (exerciseId === 'curl') Object.values(arms).forEach(resetArmCycle);
+        if (exerciseId === 'squat') {
+          squat.endpoint = null;
+          squat.bent = false;
+          squat.candidate = null;
+          squat.frames = 0;
+          squat.side = null;
+          squat.standingHipY = null;
+          squat.standingAnkleY = null;
+          squat.standingLegLength = null;
+        }
+        if (exerciseId === 'tricep') {
+          tricep.endpoint = null;
+          tricep.bent = false;
+          tricep.active = false;
+          tricep.valid = true;
+          tricep.candidate = null;
+          tricep.candidateFrames = 0;
+          tricep.side = null;
+        }
         return output(lastReps, 'Find your position', 'Step fully into the camera view');
       }
 
@@ -294,7 +332,8 @@ export function createExerciseTracker(exerciseId) {
           const wristIndex = pairing === 'swapped' ? otherIds.wrist : ids.wrist;
           const chain = [ids.shoulder, elbowIndex, wristIndex];
           const arm = arms[side];
-          if (!visibleCurlChain(landmarks, chain)) {
+          const confidenceLimit = view === 'side' ? CURL_SIDE_MIN_CONFIDENCE : CURL_MIN_CONFIDENCE;
+          if (!visibleCurlChain(landmarks, chain, confidenceLimit)) {
             resetArmCycle(arm);
             continue;
           }
@@ -306,7 +345,10 @@ export function createExerciseTracker(exerciseId) {
             resetArmCycle(arm);
             continue;
           }
-          angleReadout ??= measured;
+          // Alternating curls often leave one arm extended while the other
+          // moves. Show the more-flexed visible arm so the UI angle follows
+          // the active curl instead of whichever side was iterated first.
+          angleReadout = angleReadout === null ? measured : Math.min(angleReadout, measured);
           const wristBelowElbow = landmarks[wristIndex].y >= landmarks[elbowIndex].y + CURL_START_BELOW_MARGIN;
           if (arm.endpoint === 'extended' && measured > CURL_FLEXED_DEGREES && !wristBelowElbow) {
             arm.valid = false;
@@ -328,7 +370,7 @@ export function createExerciseTracker(exerciseId) {
         const phase = counted ? 'Rep complete' : anyBent ? 'Lower with control' : 'Ready';
         const cue = rejected
           ? 'Keep your torso steady'
-          : visibleArms < 2 ? 'Keep both elbows and wrists visible to the camera'
+          : visibleArms === 0 ? 'Keep one shoulder, elbow, and wrist visible to the camera'
             : waitingForLoweredStart ? 'Start with your hands below your elbows and arms extended'
               : palmAboveElbow ? 'Keep your palm below your elbow until the curl reaches 70°'
                 : anyBent ? 'Lower with control; finish at 145° extension'
@@ -339,30 +381,36 @@ export function createExerciseTracker(exerciseId) {
       if (exerciseId === 'tricep') {
         const headPoints = [0, 2, 5, 7, 8].map((i) => landmarks[i]).filter(valid);
         if (!headPoints.length) return output(tricep.reps, 'Find your position', 'Keep your head and arm in view');
-        const headY = headPoints.map((p) => p.y).reduce((a, b) => Math.min(a, b), 1);
         let selected = null;
-        // Keep an already selected arm through a rep to avoid mid-cycle switching.
+        // Before a cycle starts, prefer the arm actually raised overhead. Once
+        // it reaches extension, lock that side so the other arm cannot steal it.
         for (const [side, ids] of Object.entries(ARMS)) {
           if (tricep.side && side !== tricep.side) continue;
           const chain = [ids.shoulder, ids.elbow, ids.wrist];
-          if (!visible(landmarks, chain, 0.35)) continue;
+          if (!visible(landmarks, chain, TRICEP_MIN_CONFIDENCE)) continue;
           const score = Math.min(...chain.map((i) => confidence(landmarks[i])));
-          if (!selected || score > selected.score) selected = { side, ids, score };
+          const raised = landmarks[ids.elbow].y <= landmarks[ids.shoulder].y + 0.02;
+          if (!selected || (raised && !selected.raised) || (raised === selected.raised && score > selected.score)) {
+            selected = { side, ids, score, raised };
+          }
         }
         if (!selected) {
           if (tricep.active) tricep.valid = false;
           return output(tricep.reps, 'Find your position', 'Keep one arm visible above your head');
         }
-        tricep.side ??= selected.side;
         const { ids } = selected;
-        const elbow = landmarks[ids.elbow];
-        if (elbow.y >= headY) {
+        if (!selected.raised) {
           if (tricep.active) tricep.valid = false;
-          return output(tricep.reps, 'Raise your elbow', 'Keep your elbow above your head');
+          return output(tricep.reps, 'Raise your elbow', 'Keep your elbow above your shoulder');
         }
-        const measured = angle(landmarks[ids.shoulder], elbow, landmarks[ids.wrist], aspect);
+        const measured = angle3D(
+          worldLandmarks?.[ids.shoulder],
+          worldLandmarks?.[ids.elbow],
+          worldLandmarks?.[ids.wrist],
+        ) ?? angle(landmarks[ids.shoulder], landmarks[ids.elbow], landmarks[ids.wrist], aspect);
         if (measured === null) return output(tricep.reps, 'Find your position', 'Keep your elbow and wrist in view');
         const result = observeArm(tricep, measured, 100, 150, null, 3, false);
+        if (!tricep.side && tricep.endpoint === 'extended') tricep.side = selected.side;
         const phase = result === 'counted' ? 'Rep complete' : tricep.endpoint === 'flexed' ? 'Extend overhead' : 'Ready';
         return output(tricep.reps, phase, tricep.endpoint === 'flexed' ? 'Straighten your arm overhead' : 'Bend your elbow with control', measured);
       }
@@ -379,24 +427,58 @@ export function createExerciseTracker(exerciseId) {
       if (!selected) {
         squat.endpoint = null;
         squat.bent = false;
+        squat.candidate = null;
+        squat.frames = 0;
+        squat.side = null;
+        squat.standingHipY = null;
+        squat.standingAnkleY = null;
+        squat.standingLegLength = null;
         return output(squat.reps, 'Turn side-on', 'Keep your shoulder, hip and ankle in view');
       }
       squat.side ??= selected.side;
       const { ids } = selected;
       const kneeAngle = angle(landmarks[ids.hip], landmarks[ids.knee], landmarks[ids.ankle], aspect);
       const trunkTilt = angleFromVertical(landmarks[ids.shoulder], landmarks[ids.hip], aspect);
-      if (kneeAngle === null) return output(squat.reps, 'Find your position', 'Keep your knees and ankles in view');
-      if (trunkTilt !== null && trunkTilt > 55) return output(squat.reps, 'Keep your chest lifted', 'Stand tall and sit back into the squat', kneeAngle);
-      const target = kneeAngle <= 105 ? 'bottom' : kneeAngle >= 155 ? 'standing' : null;
+      if (kneeAngle === null) {
+        squat.candidate = null;
+        squat.frames = 0;
+        return output(squat.reps, 'Find your position', 'Keep your knees and ankles in view');
+      }
+      if (trunkTilt !== null && trunkTilt > 55) {
+        squat.candidate = null;
+        squat.frames = 0;
+        return output(squat.reps, 'Keep your chest lifted', 'Stand tall and sit back into the squat', kneeAngle);
+      }
+      let target = kneeAngle <= 105 ? 'bottom' : kneeAngle >= 155 ? 'standing' : null;
+      const legLength = Math.hypot((landmarks[ids.hip].x - landmarks[ids.ankle].x) * aspect, landmarks[ids.hip].y - landmarks[ids.ankle].y);
+      if (target === 'bottom') {
+        const hipDrop = squat.standingLegLength
+          ? (landmarks[ids.hip].y - squat.standingHipY) / squat.standingLegLength
+          : 0;
+        const ankleLift = squat.standingLegLength
+          ? (squat.standingAnkleY - landmarks[ids.ankle].y) / squat.standingLegLength
+          : Infinity;
+        // A bent knee alone can come from hopping or lifting one leg. A squat
+        // must lower the hips while the tracked ankle stays near its baseline.
+        if (hipDrop < SQUAT_MIN_HIP_DROP || ankleLift > SQUAT_MAX_ANKLE_LIFT) target = null;
+      }
       if (target === squat.candidate) squat.frames += 1;
-      else { squat.candidate = target; squat.frames = target ? 2 : 0; }
+      else { squat.candidate = target; squat.frames = target ? 1 : 0; }
       if (target && squat.frames >= 2) {
-        if (squat.endpoint === null && target === 'standing') squat.endpoint = 'standing';
+        if (squat.endpoint === null && target === 'standing') {
+          squat.endpoint = 'standing';
+          squat.standingHipY = landmarks[ids.hip].y;
+          squat.standingAnkleY = landmarks[ids.ankle].y;
+          squat.standingLegLength = legLength;
+        }
         else if (squat.endpoint === 'standing' && target === 'bottom') { squat.endpoint = 'bottom'; squat.bent = true; }
         else if (squat.endpoint === 'bottom' && target === 'standing') {
           if (squat.bent) squat.reps += 1;
           squat.endpoint = 'standing';
           squat.bent = false;
+          squat.standingHipY = landmarks[ids.hip].y;
+          squat.standingAnkleY = landmarks[ids.ankle].y;
+          squat.standingLegLength = legLength;
         }
       }
       return output(squat.reps, squat.endpoint === 'bottom' ? 'Stand back up' : squat.endpoint ? 'Ready' : 'Stand tall to begin', squat.endpoint === 'bottom' ? 'Drive through your feet' : 'Sit back and lower with control', kneeAngle);
