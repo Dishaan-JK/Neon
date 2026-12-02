@@ -1,3 +1,4 @@
+// Resolve Android/Kotlin plugins and dependencies for the retained wrapper.
 pluginManagement {
     repositories {
         google()

@@ -1,3 +1,10 @@
+/**
+ * Native RPC endpoint used by the browser app through MainActivity's
+ * ``NeonNative`` JavaScript interface. It implements local profile/PIN handling,
+ * model import and Qwen calls, native speech, and workout history. Long file and
+ * model work is serialized on one executor; replies are posted back by
+ * MainActivity.dispatchToUi as neon:native-response events.
+ */
 package com.neon.formcoach
 
 import android.app.ActivityManager
@@ -39,6 +46,8 @@ class NeonBridge(private val activity: MainActivity) {
     private val pendingSpeech = ArrayDeque<String>()
 
     init {
+        // Android TTS initializes asynchronously; queue short requests until its
+        // offline English voice capability has been detected.
         speechEngine = TextToSpeech(activity.applicationContext) { status ->
             val available = status == TextToSpeech.SUCCESS && configureLocalSpeech()
             val queued = synchronized(speechLock) {
@@ -59,6 +68,7 @@ class NeonBridge(private val activity: MainActivity) {
 
     @JavascriptInterface
     fun speakLocal(rawText: String): Boolean {
+        /** Bound input and queue it until native TTS initialization completes. */
         if (closed) return false
         val text = rawText.trim().take(240).takeIf { it.isNotEmpty() } ?: return false
         synchronized(speechLock) {
@@ -75,11 +85,13 @@ class NeonBridge(private val activity: MainActivity) {
 
     @JavascriptInterface
     fun stopLocalSpeech() {
+        /** Drop queued phrases and stop the currently speaking native utterance. */
         synchronized(speechLock) { pendingSpeech.clear() }
         if (::speechEngine.isInitialized) activity.runOnUiThread { runCatching { speechEngine.stop() } }
     }
 
     private fun configureLocalSpeech(): Boolean {
+        /** Prefer a locally installed English voice and reject network-only TTS. */
         runCatching { speechEngine.setSpeechRate(1.03f); speechEngine.setPitch(1.08f) }
         val voices = runCatching { speechEngine.voices.orEmpty() }.getOrDefault(emptySet())
         val localEnglishVoice = voices
@@ -95,11 +107,13 @@ class NeonBridge(private val activity: MainActivity) {
     }
 
     private fun speakQueued(text: String) {
+        /** Add a phrase to Android TTS's queue with a unique request marker. */
         speechEngine.speak(text, TextToSpeech.QUEUE_ADD, null, "neon-${UUID.randomUUID()}")
     }
 
     @JavascriptInterface
     fun call(id: String, method: String, payloadJson: String) {
+        /** Dispatch the browser's named RPC and correlate its result with ``id``. */
         if (closed) return
         val payload = runCatching { JSONObject(payloadJson) }.getOrDefault(JSONObject())
         when (method) {
@@ -122,9 +136,11 @@ class NeonBridge(private val activity: MainActivity) {
         }
     }
 
+    /** Reject the outstanding browser request when the Android picker is dismissed. */
     fun cancelModelPicker(id: String) = reject(id, "Model import cancelled.")
 
     fun importModel(id: String, uri: Uri) {
+        /** Copy a picker URI to private storage after checking GGUF header and space. */
         executor.execute {
             var partial: File? = null
             try {
@@ -144,6 +160,8 @@ class NeonBridge(private val activity: MainActivity) {
                     FileOutputStream(partialFile).buffered().use { output ->
                         val header = ByteArray(4)
                         var headerRead = 0
+                        // ContentResolver streams may return fewer than four bytes;
+                        // keep reading until the complete magic header is available.
                         while (headerRead < header.size) {
                             val count = source.read(header, headerRead, header.size - headerRead)
                             if (count < 0) break
@@ -156,6 +174,8 @@ class NeonBridge(private val activity: MainActivity) {
                         var copied = 4L
                         val buffer = ByteArray(1024 * 1024)
                         var lastProgress = 0L
+                        // Copy in bounded chunks so large models do not occupy RAM;
+                        // progress updates are throttled to avoid flooding the UI.
                         while (true) {
                             if (Thread.currentThread().isInterrupted) throw InterruptedException("Model import cancelled.")
                             val count = source.read(buffer)
@@ -174,6 +194,7 @@ class NeonBridge(private val activity: MainActivity) {
                 }
                 if (partialFile.length() < 1024 * 1024) throw IllegalArgumentException("This GGUF file is too small to load as a language model.")
                 unloadRuntime()
+                // Install by rename so the active model path is never a partial file.
                 val previous = File(directory, "coach.gguf.old")
                 previous.delete()
                 if (modelFile.exists() && !modelFile.renameTo(previous)) throw IllegalStateException("The previous model could not be replaced.")
@@ -191,12 +212,14 @@ class NeonBridge(private val activity: MainActivity) {
         }
     }
 
+    /** Serialize local profile state for the web app's getSession RPC. */
     private fun sessionJson(): JSONObject = JSONObject()
         .put("hasAccount", preferences.contains(KEY_PIN_HASH))
         .put("authenticated", preferences.getBoolean(KEY_AUTHENTICATED, false))
         .put("displayName", preferences.getString(KEY_DISPLAY_NAME, "") ?: "")
 
     private fun register(payload: JSONObject): JSONObject {
+        /** Create one local profile and store a salted, iterated PIN hash. */
         if (preferences.contains(KEY_PIN_HASH)) throw IllegalStateException("A local profile already exists. Sign in instead.")
         val name = payload.optString("name").trim()
         val pin = payload.optString("pin")
@@ -214,6 +237,7 @@ class NeonBridge(private val activity: MainActivity) {
     }
 
     private fun login(payload: JSONObject): JSONObject {
+        /** Verify a supplied PIN with constant-time hash comparison. */
         val expected = preferences.getString(KEY_PIN_HASH, null) ?: throw IllegalStateException("Create a local profile first.")
         val saltText = preferences.getString(KEY_PIN_SALT, null) ?: throw IllegalStateException("The local profile needs to be set up again.")
         val supplied = derivePin(payload.optString("pin"), Base64.decode(saltText, Base64.NO_WRAP))
@@ -224,12 +248,14 @@ class NeonBridge(private val activity: MainActivity) {
     }
 
     private fun derivePin(pin: String, salt: ByteArray): ByteArray {
+        /** Use PBKDF2 and clear the mutable password buffer after deriving. */
         val spec = PBEKeySpec(pin.toCharArray(), salt, PIN_ITERATIONS, 256)
         return try { SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded }
         finally { spec.clearPassword() }
     }
 
     private fun modelStatus(): JSONObject {
+        /** Report installed/loaded model metadata and recover a prior safe backup. */
         val backup = File(modelFile.parentFile, "coach.gguf.old")
         if (!modelFile.exists() && backup.exists()) backup.renameTo(modelFile)
         val installed = modelFile.isFile && modelFile.length() > 4L
@@ -241,6 +267,7 @@ class NeonBridge(private val activity: MainActivity) {
     }
 
     private fun loadModel(id: String) {
+        /** Check storage/RAM preconditions, then open llama.cpp and return status. */
         try {
             if (!modelFile.isFile) throw IllegalStateException("Import a GGUF file before loading the local coach.")
             val manager = activity.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
@@ -256,16 +283,19 @@ class NeonBridge(private val activity: MainActivity) {
     }
 
     private fun unloadModel(id: String) {
+        /** Close native inference state and report the resulting model status. */
         unloadRuntime()
         respond(id, modelStatus())
     }
 
     private fun unloadRuntime() {
+        /** Release the native handle before clearing the volatile reference. */
         runCatching { runtime?.close() }
         runtime = null
     }
 
     private fun generateCoachNote(id: String, payload: JSONObject) {
+        /** Build a short workout-only prompt and run it on the serialized executor. */
         try {
             val activeRuntime = runtime ?: throw IllegalStateException("Load a local GGUF model to ask the coach.")
             val exercise = payload.optString("exercise", "workout")
@@ -282,6 +312,7 @@ class NeonBridge(private val activity: MainActivity) {
     }
 
     private fun saveWorkout(payload: JSONObject): JSONObject {
+        /** Prepend a bounded local history row and retain only the newest entries. */
         val record = JSONObject()
             .put("exerciseId", payload.optString("exerciseId"))
             .put("exerciseName", payload.optString("exerciseName"))
@@ -290,35 +321,42 @@ class NeonBridge(private val activity: MainActivity) {
             .put("createdAt", System.currentTimeMillis())
         val previous = workoutHistory()
         val next = JSONArray().put(record)
+        // Preserve newest-first ordering while reserving one slot for this workout.
         for (index in 0 until minOf(previous.length(), MAX_HISTORY - 1)) next.put(previous.getJSONObject(index))
         preferences.edit().putString(KEY_WORKOUTS, next.toString()).apply()
         return JSONObject().put("saved", true)
     }
 
     private fun workoutHistory(): JSONArray = runCatching {
+        /** Parse stored JSON defensively; corrupt preferences degrade to empty history. */
         JSONArray(preferences.getString(KEY_WORKOUTS, "[]") ?: "[]")
     }.getOrDefault(JSONArray())
 
     private fun queryDisplayName(resolver: ContentResolver, uri: Uri): String? = runCatching {
+        /** Read a user-facing filename only when the document provider supplies it. */
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) cursor.getString(0)?.takeIf { it.endsWith(".gguf", true) } else null
         }
     }.getOrNull()
 
     private fun querySize(resolver: ContentResolver, uri: Uri): Long = runCatching {
+        /** Get expected model bytes for storage checks and import progress. */
         resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) cursor.getLong(0).coerceAtLeast(0) else 0L
         } ?: 0L
     }.getOrDefault(0L)
 
+    /** Format import progress using readable binary size units. */
     private fun formatSize(bytes: Long): String = if (bytes >= 1024L * 1024 * 1024) {
         String.format(Locale.US, "%.1f GB", bytes / (1024.0 * 1024 * 1024))
     } else String.format(Locale.US, "%.0f MB", bytes / (1024.0 * 1024))
 
     private fun respondSafely(id: String, action: () -> JSONObject) {
+        /** Convert synchronous local validation errors into correlated JS rejections. */
         runCatching(action).onSuccess { respond(id, it) }.onFailure { reject(id, it.message ?: "Local operation failed.") }
     }
 
+    /** Return success, error, and progress payloads through the Activity bridge. */
     private fun respond(id: String, value: JSONObject) = activity.dispatchToUi(JSONObject().put("id", id).put("value", value))
     private fun reject(id: String, message: String) = activity.dispatchToUi(JSONObject().put("id", id).put("error", message))
     private fun progress(id: String, percent: Int, label: String) = activity.dispatchToUi(
@@ -326,6 +364,7 @@ class NeonBridge(private val activity: MainActivity) {
     )
 
     fun close() {
+        /** Stop new requests, release speech resources, then close model work. */
         closed = true
         synchronized(speechLock) { pendingSpeech.clear() }
         if (::speechEngine.isInitialized) {

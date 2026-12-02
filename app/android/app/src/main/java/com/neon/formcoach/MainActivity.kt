@@ -1,3 +1,9 @@
+/**
+ * Android WebView host for the bundled browser app. It serves only packaged
+ * assets and exposes NeonBridge as the JS-to-native RPC interface. Web camera
+ * permission and model-picker results originate here; bridge responses return
+ * through dispatchToUi as neon:native-response browser events.
+ */
 package com.neon.formcoach
 
 import android.Manifest
@@ -25,6 +31,7 @@ class MainActivity : Activity() {
     private var pendingModelRequestId: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Construct a restricted WebView that can load the app's local HTTPS origin.
         super.onCreate(savedInstanceState)
         window.statusBarColor = Color.rgb(18, 21, 18)
         window.navigationBarColor = Color.rgb(18, 21, 18)
@@ -45,6 +52,8 @@ class MainActivity : Activity() {
         webView.addJavascriptInterface(bridge, "NeonNative")
         webView.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                // Never serve arbitrary network paths: this wrapper exposes only
+                // packaged /assets files from the dedicated appassets host.
                 val url = request.url
                 if (url.scheme != "https" || url.host != APP_HOST) return notFoundResponse()
                 val path = url.path ?: return notFoundResponse()
@@ -62,6 +71,8 @@ class MainActivity : Activity() {
         }
         webView.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: PermissionRequest) {
+                // WebView's video permission is granted only after Android camera
+                // permission is already present or the user approves the prompt.
                 runOnUiThread {
                     if (!request.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) {
                         request.deny()
@@ -87,6 +98,7 @@ class MainActivity : Activity() {
     }
 
     fun launchModelPicker(requestId: String) {
+        /** Start Android's document picker and preserve the JS request correlation id. */
         runOnUiThread {
             pendingModelRequestId = requestId
             val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -99,6 +111,7 @@ class MainActivity : Activity() {
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        // Return the selected URI to NeonBridge, or reject a dismissed picker.
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != MODEL_PICKER_REQUEST) return
         val requestId = pendingModelRequestId ?: return
@@ -113,6 +126,7 @@ class MainActivity : Activity() {
 
     @Deprecated("Permission result is still delivered through Activity for WebView media requests.")
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        // Resolve the pending WebView camera request using Android's permission result.
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode != CAMERA_PERMISSION_REQUEST) return
         val request = pendingWebPermission
@@ -125,6 +139,7 @@ class MainActivity : Activity() {
     }
 
     fun dispatchToUi(detail: JSONObject) {
+        /** Deliver a correlated native reply on the WebView's UI thread. */
         runOnUiThread {
             if (!isFinishing && ::webView.isInitialized) {
                 webView.evaluateJavascript(
@@ -137,6 +152,7 @@ class MainActivity : Activity() {
 
     @Deprecated("Android routes back gestures here for this single-activity app.")
     override fun onBackPressed() {
+        // Let the browser UI close its own modal first; otherwise exit the wrapper.
         if (!::webView.isInitialized) {
             finish()
             return
@@ -146,6 +162,7 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Map packaged extension names to MIME types required by WebView resources. */
     private fun mimeType(path: String): String = when (path.substringAfterLast('.', "").lowercase()) {
         "html" -> "text/html"
         "css" -> "text/css"
@@ -159,16 +176,19 @@ class MainActivity : Activity() {
         else -> "application/octet-stream"
     }
 
+    /** Text assets use UTF-8; binary model/WASM files must remain un-decoded. */
     private fun textEncoding(path: String): String? = when (path.substringAfterLast('.', "").lowercase()) {
         "html", "css", "js", "mjs", "json", "map", "svg" -> "UTF-8"
         else -> null
     }
 
+    /** Return an empty 404 for disallowed or missing packaged paths. */
     private fun notFoundResponse() = WebResourceResponse(
         "text/plain", "UTF-8", 404, "Not Found", emptyMap<String, String>(), ByteArrayInputStream(ByteArray(0)),
     )
 
     override fun onDestroy() {
+        // Stop speech/runtime work and remove the bridge before destroying WebView.
         if (::bridge.isInitialized) bridge.close()
         if (::webView.isInitialized) {
             webView.removeJavascriptInterface("NeonNative")

@@ -1,12 +1,19 @@
 import { openLocalDatabase, requestResult, storageMessage, transactionDone } from './local-db.js';
 
+/**
+ * Workout-history repository used by HomeView/HistoryModal through the app UI.
+ * It stores normalized records in local-db.js's workouts object store and keeps
+ * all browser persistence concerns out of the camera and session state machines.
+ */
 export async function listWorkouts() {
+  /** Read all workout rows and place the newest completed session first. */
   const database = await openLocalDatabase();
   const workouts = await requestResult(database.transaction('workouts', 'readonly').objectStore('workouts').getAll());
   return workouts.sort((left, right) => right.endedAt - left.endedAt);
 }
 
 export async function saveWorkout({ exerciseId, exerciseName, reps, sets, plannedSets, targetRepsPerSet, setReps, completed, leftReps, rightReps, durationSeconds }) {
+  /** Validate record shape, commit atomically, and return the generated row id. */
   const database = await openLocalDatabase();
   const transaction = database.transaction('workouts', 'readwrite');
   const store = transaction.objectStore('workouts');
@@ -24,6 +31,8 @@ export async function saveWorkout({ exerciseId, exerciseName, reps, sets, planne
     durationSeconds: Math.max(1, Number(durationSeconds) || 1),
     endedAt: Date.now(),
   };
+  // Observe transaction completion alongside the add request: the request may
+  // succeed before IndexedDB later aborts the enclosing transaction.
   const done = transactionDone(transaction);
   try {
     const id = await requestResult(store.add(record));

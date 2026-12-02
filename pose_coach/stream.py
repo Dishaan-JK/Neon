@@ -1,4 +1,11 @@
-"""Per-session frame callback for Streamlit WebRTC."""
+"""Per-session video pipeline connecting WebRTC frames to pose and exercise logic.
+
+``app.py`` creates one ``WorkoutProcessor`` per selected exercise and registers
+it as the ``streamlit_webrtc`` frame callback. Each invocation calls
+``PoseDetector.detect`` and ``update_exercise``, then renders overlays using
+``pose.draw_pose`` and ``pose.draw_status``. The instance owns counters and
+smoothing so concurrent browser sessions do not share workout state.
+"""
 
 from __future__ import annotations
 
@@ -26,6 +33,7 @@ class WorkoutProcessor:
         detector: PoseDetector,
         thresholds: ExerciseThresholds | None = None,
     ):
+        """Create the stateful callback and its per-stream processing lock."""
         self.exercise_state = ExerciseState(exercise=exercise)
         self.detector = detector
         self.thresholds = thresholds or ExerciseThresholds()
@@ -33,11 +41,13 @@ class WorkoutProcessor:
         self.landmark_smoother = LandmarkSmoother()
 
     def reset(self) -> None:
+        """Clear completed and partial reps plus temporal landmark history."""
         with self.lock:
             self.exercise_state.reset()
             self.landmark_smoother.reset()
 
     def update_thresholds(self, thresholds: ExerciseThresholds) -> None:
+        """Apply UI settings and discard partial cycles affected by the change."""
         with self.lock:
             if thresholds != self.thresholds:
                 self.exercise_state.interrupt()
@@ -45,6 +55,12 @@ class WorkoutProcessor:
             self.thresholds = thresholds
 
     def __call__(self, frame: av.VideoFrame) -> av.VideoFrame:
+        """Process one browser frame and return the same frame with coach overlays.
+
+        The lock keeps reset/configuration changes from interleaving with a
+        frame's inference and counter update. A missing pose interrupts partial
+        movements so a rep cannot bridge a tracking gap.
+        """
         image = frame.to_ndarray(format="bgr24")
         # Smaller inference frames keep browser streaming responsive on CPU.
         height, width = image.shape[:2]

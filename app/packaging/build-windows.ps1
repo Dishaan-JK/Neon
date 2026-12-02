@@ -2,11 +2,16 @@ param(
   [string]$OutputDirectory = (Join-Path $PSScriptRoot "release")
 )
 
+# Build sequence: Vite assets -> prepare-windows-package.mjs embedded files ->
+# Rust loopback launcher -> executable, third-party notices, readme, and checksum.
+# windows-launcher/src/main.rs hosts the bundled site and opens its local URL.
+
 $ErrorActionPreference = "Stop"
 $appRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $launcherRoot = Join-Path $PSScriptRoot "windows-launcher"
 
 foreach ($tool in @("node", "npm", "cargo", "rustc", "rustup")) {
+  # Check all host tools before starting the multi-stage build.
   if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
     throw "Required build tool '$tool' was not found. Install Node.js LTS and the Rust MSVC toolchain, then run this script again."
   }

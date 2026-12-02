@@ -1,3 +1,8 @@
+/**
+ * Off-main-thread pose inference. monitor.js sends init/frame/close messages;
+ * this worker owns MediaPipe resources and the exercise-tracker state, then
+ * posts pose/status/error replies for monitor.js to render and forward upward.
+ */
 import { FilesetResolver, PoseLandmarker } from '@mediapipe/tasks-vision';
 import { createExerciseTracker } from './exercise-tracker.js';
 
@@ -12,6 +17,7 @@ let recoveryAttempted = false;
 self.onmessage = async (event) => {
   const message = event.data;
   if (message.type === 'init') {
+    // Prefer GPU where supported; a failed accelerator setup falls back to CPU.
     try {
       fileset = await FilesetResolver.forVisionTasks(message.wasmPath);
       landmarkerOptions = {
@@ -40,6 +46,8 @@ self.onmessage = async (event) => {
       try {
         result = landmarker.detectForVideo(bitmap, message.timestamp);
       } catch (runtimeError) {
+        // Rebuild on CPU at most once so a persistent fault does not cause an
+        // unbounded retry loop for every subsequent camera frame.
         if (recoveryAttempted) throw runtimeError;
         recoveryAttempted = true;
         const previousDelegate = delegate;
@@ -68,6 +76,7 @@ self.onmessage = async (event) => {
     } catch (error) {
       self.postMessage({ type: 'error', message: error?.message || 'Pose tracking paused.' });
     } finally {
+      // ImageBitmap ownership transfers to this worker, so release it on every path.
       bitmap.close();
     }
   } else if (message.type === 'close') {
@@ -79,6 +88,7 @@ self.onmessage = async (event) => {
 };
 
 function createLandmarker(delegateName) {
+  /** Build the model instance for one selected hardware delegate. */
   return PoseLandmarker.createFromOptions(fileset, {
     ...landmarkerOptions,
     baseOptions: { modelAssetPath: modelPath, delegate: delegateName },

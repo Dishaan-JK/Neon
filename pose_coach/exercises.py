@@ -1,4 +1,12 @@
-"""Exercise-specific form checks and repetition state machines."""
+"""Form checks and repetition state machines for the root Python coach.
+
+``stream.WorkoutProcessor`` calls ``update_exercise`` once per detected frame.
+That dispatcher routes to curl, seated tricep, or squat logic below. Geometry
+comes from ``angles``; MediaPipe landmark indices are named here so all exercise
+rules share the same point mapping. ``ExerciseState`` and ``CurlArmState`` own
+per-session state; the loop bodies below advance that state from one frame to
+the next and preserve completed counts when a partial movement is interrupted.
+"""
 
 from __future__ import annotations
 
@@ -70,6 +78,7 @@ class ExerciseThresholds:
     torso_tilt_movement_margin: float = TORSO_TILT_MOVEMENT_MARGIN
 
     def __post_init__(self) -> None:
+        """Reject impossible thresholds before they reach frame-by-frame logic."""
         angle_values = (
             self.curl_flexed_angle,
             self.curl_extended_angle,
@@ -130,6 +139,7 @@ class CurlArmState:
         self._clear_cycle()
 
     def _clear_cycle(self) -> None:
+        """Discard the current movement baseline while retaining rep totals."""
         self.cycle_active = False
         self.cycle_saw_flexion = False
         self.cycle_valid = False
@@ -143,6 +153,7 @@ class CurlArmState:
         torso_length: float | None,
         torso_tilt: float | None,
     ) -> None:
+        """Capture torso position and tilt at an extended endpoint."""
         self.cycle_active = True
         self.cycle_saw_flexion = False
         self.torso_origin = torso_center
@@ -165,6 +176,7 @@ class CurlArmState:
         movement_margin: float,
         tilt_movement_margin: float,
     ) -> None:
+        """Invalidate a rep cycle if torso displacement or lean exceeds limits."""
         if not self.cycle_active:
             return
         if (
@@ -206,6 +218,7 @@ class CurlArmState:
         extended_confirmation_frames: int = 1,
     ) -> float:
         """Advance an elbow cycle and count on its first high-angle return."""
+        # Consecutive endpoint candidates suppress single-frame threshold noise.
         self.torso_rejected_this_frame = False
         flexed_limit = (
             thresholds.curl_flexed_angle
@@ -330,6 +343,7 @@ class ExerciseState:
     _squat_ready: bool = False
 
     def reset(self) -> None:
+        """Reset counts, selected sides, feedback, and every partial movement."""
         self.reps = 0
         self.phase = "Ready"
         self.feedback = ["Position yourself in frame"]
@@ -346,6 +360,7 @@ class ExerciseState:
 
     def interrupt(self) -> None:
         """Clear partial repetitions while preserving completed counts."""
+        # A gap cancels only pending cycles; completed workout progress survives.
         for arm_state in self.arm_states.values():
             arm_state.interrupt()
         self.tricep_arm_state.interrupt()
@@ -357,17 +372,20 @@ class ExerciseState:
 
 
 def _point(landmarks: list[Any], index: int) -> tuple[float, float]:
+    """Read one landmark as a plain pair for geometry helpers."""
     item = landmarks[index]
     return float(item.x), float(item.y)
 
 
 def _visibility(landmarks: list[Any], indexes: tuple[int, ...]) -> float:
+    """Return the weakest confidence in a chain, since every joint is required."""
     return min(float(getattr(landmarks[i], "visibility", 0.0)) for i in indexes)
 
 
 def _best_side(
     landmarks: list[Any], chains: dict[str, tuple[int, ...]]
 ) -> tuple[str, tuple[int, ...], float]:
+    """Select the side with the strongest minimum confidence across its chain."""
     return max(
         ((name, chain, _visibility(landmarks, chain)) for name, chain in chains.items()),
         key=lambda row: row[2],
@@ -380,6 +398,11 @@ def _torso_measure(
     min_visibility: float,
     aspect_ratio: float,
 ) -> tuple[tuple[float, float], float, float] | None:
+    """Measure a stable shoulder/hip reference, reacquiring a visible side.
+
+    When both sides are visible, their midpoint reduces one-sided landmark
+    jitter. The hip center anchors movement so arm motion does not mimic sway.
+    """
     torso_chains = TORSO_SIDE_CHAINS
     if state.torso_side is not None:
         selected_chain = torso_chains[state.torso_side]
@@ -440,6 +463,8 @@ def update_exercise(
     measurement_landmarks: list[Any] | None = None,
 ) -> None:
     """Update feedback and rep counts from one pose in normalized coordinates."""
+    # Measurement points can be raw for immediate endpoint checks while the
+    # separate display/smoothing points remain stable for confidence decisions.
     settings = thresholds or ExerciseThresholds()
     measurements = measurement_landmarks if measurement_landmarks is not None else landmarks
     if state.exercise == "Bicep Curl":
@@ -460,6 +485,7 @@ def _update_curl(
     aspect_ratio: float,
     thresholds: ExerciseThresholds,
 ) -> None:
+    """Update both arm counters independently and combine them into total reps."""
     sides = {
         "Left": (LEFT_SHOULDER, LEFT_ELBOW, LEFT_WRIST),
         "Right": (RIGHT_SHOULDER, RIGHT_ELBOW, RIGHT_WRIST),
@@ -482,6 +508,7 @@ def _update_curl(
             feedback.append("Stand tall; avoid leaning back")
 
     visible_arms = 0
+    # Each arm has its own visibility grace period and high-flex-high cycle.
     for side, chain in sides.items():
         arm_state = state.arm_states[side]
         if _visibility(landmarks, chain) < MIN_VISIBILITY:
@@ -545,6 +572,7 @@ def _update_curl(
 def _visible_landmark_point(
     landmarks: list[Any], index: int
 ) -> tuple[float, float] | None:
+    """Return coordinates only when the point is in range and confident."""
     if index >= len(landmarks):
         return None
     landmark = landmarks[index]
@@ -561,11 +589,13 @@ def _visible_landmark_point(
 
 
 def _visible_landmark_y(landmarks: list[Any], index: int) -> float | None:
+    """Convenience accessor used by the vertical squat posture checks."""
     point = _visible_landmark_point(landmarks, index)
     return point[1] if point is not None else None
 
 
 def _visible_head_points(landmarks: list[Any]) -> list[tuple[float, float]]:
+    """Collect usable face points to estimate the top of the head."""
     return [
         point
         for index in HEAD_HEIGHT_LANDMARKS
@@ -574,6 +604,7 @@ def _visible_head_points(landmarks: list[Any]) -> list[tuple[float, float]]:
 
 
 def _top_visible_head_y(landmarks: list[Any]) -> float | None:
+    """Return the smallest image y among visible face points."""
     head_points = _visible_head_points(landmarks)
     return min((point[1] for point in head_points), default=None)
 
@@ -582,6 +613,7 @@ def _tricep_upper_torso_measure(
     landmarks: list[Any], aspect_ratio: float
 ) -> tuple[tuple[float, float], float, float, float, float, float] | None:
     """Estimate upper-body stability from head and shoulders only."""
+    # This exercise deliberately avoids hip/leg dependency so seated framing works.
     head_points = _visible_head_points(landmarks)
     shoulders = [
         point
@@ -641,6 +673,7 @@ def _update_tricep_extension(
     aspect_ratio: float,
     thresholds: ExerciseThresholds,
 ) -> None:
+    """Track one visible arm and count only stable extended-bend-extended reps."""
     arm_state = state.tricep_arm_state
     if state.tricep_side is None:
         candidate_side, chain, visible = _best_side(landmarks, TRICEP_ARM_CHAINS)
@@ -758,6 +791,8 @@ def _squat_height_profile(
     Heights are vertical image-space distances normalized by torso length; zero
     is the topmost visible face landmark and positive values are lower in frame.
     """
+    # Normalizing heights by torso length makes ordering limits less dependent
+    # on how far the person stands from the camera.
     if not math.isfinite(torso_length) or torso_length <= 1e-6:
         return {}, "Move farther into view so your posture can be measured"
 
@@ -797,6 +832,8 @@ def _squat_height_profile(
         "toes": height(toe_y),
     }
     visible_arm = False
+    # Hand and finger heights detect floor-level poses that resemble a squat
+    # knee angle but do not keep the body in an upright standing posture.
     for arm_side, (elbow_index, wrist_index, finger_indexes) in ARM_HEIGHT_LANDMARKS.items():
         arm_suffix = arm_side.lower()
         elbow_y = _visible_landmark_y(landmarks, elbow_index)
@@ -812,6 +849,8 @@ def _squat_height_profile(
     if not visible_arm:
         return {}, "Keep one elbow and hand visible above your hips"
 
+    # Add each visible side independently; partial visibility can still produce
+    # useful warnings, while the selected tracking side drives the rep angle.
     for body_side, indexes in SQUAT_HEIGHT_POINTS.items():
         side_y = [
             _visible_landmark_y(landmarks, index) for index in indexes
@@ -832,6 +871,7 @@ def _squat_height_profile(
 def _squat_height_feedback(
     profile: dict[str, float | None], trunk_tilt: float
 ) -> str | None:
+    """Reject reclined or height-inverted poses before they affect rep state."""
     if trunk_tilt > SQUAT_MAX_TRUNK_TILT:
         return "Stand upright; lying or reclined knee bends do not count as squats"
 
@@ -842,6 +882,7 @@ def _squat_height_feedback(
     toe = profile["toes"]
     if shoulder is None or hip is None or thigh is None or calf is None or toe is None:
         return "Keep your head, shoulder, hip, knee, ankle and toe visible"
+    # Check every visible elbow/hand/finger point against head-to-knee bounds.
     for name, value in profile.items():
         if any(part in name for part in ("elbow", "hand", "finger")) and value is not None:
             arm_side = name.split("_", maxsplit=1)[0]
@@ -856,6 +897,8 @@ def _squat_height_feedback(
             ):
                 return "Keep your elbows and hands between head and knee height"
 
+    # Validate both visible sides so a mirrored/lying pose cannot pass on the
+    # strength of only the side selected for knee-angle tracking.
     for body_side in ("left", "right"):
         side_shoulder = profile.get(f"{body_side}_shoulder")
         side_hip = profile.get(f"{body_side}_hip")
@@ -906,6 +949,7 @@ def _update_squat(
     aspect_ratio: float,
     thresholds: ExerciseThresholds,
 ) -> None:
+    """Count a squat only after a validated descent and return to standing."""
     sides = SQUAT_SIDE_CHAINS
     if state.squat_side is None:
         side, chain, visible = _best_side(landmarks, sides)
@@ -958,6 +1002,8 @@ def _update_squat(
 
     messages: list[str] = []
 
+    # ``_squat_ready`` is armed only by standing; a first frame at depth cannot
+    # count until the user has shown the standing endpoint and then descended.
     if knee_angle <= thresholds.squat_bottom_angle:
         if state._squat_ready:
             state.phase = "Bottom"
