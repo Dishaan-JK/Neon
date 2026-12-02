@@ -1,3 +1,6 @@
+// Vite build configuration for the browser app. BASE_PATH feeds asset-path.js,
+// the Svelte plugin compiles .svelte UI modules, and build options keep output
+// compatible with the worker/WebView/Windows packaging paths.
 import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 

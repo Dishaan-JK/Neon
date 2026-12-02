@@ -1,4 +1,11 @@
-"""MediaPipe Pose Landmarker wrapper and OpenCV overlay."""
+"""MediaPipe inference, landmark smoothing, and OpenCV visualization.
+
+``stream.WorkoutProcessor`` uses ``ensure_model`` before constructing
+``PoseDetector``. For each video frame it calls ``detect``; ``LandmarkSmoother``
+reduces jitter before ``exercises.update_exercise`` consumes coordinates, and
+``draw_pose``/``draw_status`` return visual feedback to the WebRTC stream.
+Model location and digest rules live in the sibling ``model_asset`` module.
+"""
 
 from __future__ import annotations
 
@@ -22,7 +29,11 @@ from .model_asset import MIN_MODEL_SIZE, MODEL_PATH, MODEL_SHA256, is_valid_mode
 
 
 def _import_video_mediapipe() -> Any:
-    """Import MediaPipe without probing its unused optional audio backend."""
+    """Import video-only MediaPipe without probing its unused audio backend.
+
+    This temporary module-cache override avoids optional audio-device probing
+    on headless hosts, then restores Python's normal import behavior in finally.
+    """
     missing = object()
     cached_sounddevice = sys.modules.get("sounddevice", missing)
     if cached_sounddevice is missing:
@@ -59,7 +70,12 @@ UPPER_BODY_POSE_CONNECTIONS = tuple(
 
 
 def ensure_model() -> Path:
-    """Return the pinned model, downloading and verifying it if needed."""
+    """Return the pinned model, downloading and verifying it if needed.
+
+    Uses path, minimum-size, and SHA-256 helpers from ``model_asset``. Download
+    bytes go to a unique temporary file; only a fully verified file replaces the
+    model, and exception cleanup removes the partial download.
+    """
     if is_valid_model(MODEL_PATH):
         return MODEL_PATH
     MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -79,7 +95,10 @@ def ensure_model() -> Path:
 
 
 class PoseDetector:
+    """Own one serialized MediaPipe VIDEO landmarker for a workout stream."""
+
     def __init__(self, model_path: Path):
+        """Configure one-person tracking and register cleanup for native state."""
         base_options = mp.tasks.BaseOptions(model_asset_path=str(model_path))
         options = mp.tasks.vision.PoseLandmarkerOptions(
             base_options=base_options,
@@ -95,6 +114,12 @@ class PoseDetector:
         self._finalizer = weakref.finalize(self, self._landmarker.close)
 
     def detect(self, rgb_frame: np.ndarray) -> list[Any]:
+        """Infer landmarks for a frame with monotonically increasing timestamps.
+
+        The lock protects MediaPipe's native video tracker from simultaneous
+        callbacks. Returning an empty list gives ``WorkoutProcessor`` one common
+        no-person path instead of exposing MediaPipe result structures there.
+        """
         image = mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb_frame))
         with self._lock:
             if not self._finalizer.alive:
@@ -106,6 +131,7 @@ class PoseDetector:
         return result.pose_landmarks[0] if result.pose_landmarks else []
 
     def close(self) -> None:
+        """Close the native landmarker once, safely alongside an active call."""
         with self._lock:
             if self._finalizer.alive:
                 self._finalizer()
@@ -131,10 +157,17 @@ class LandmarkSmoother:
         self.missing_frames: list[int] = []
 
     def reset(self) -> None:
+        """Forget temporal state after a tracking gap or settings change."""
         self.previous.clear()
         self.missing_frames.clear()
 
     def apply(self, landmarks: list[Any], aspect_ratio: float = 1.0) -> list[SmoothedLandmark]:
+        """Smooth each point, reject suspect jumps, and briefly hold missed points.
+
+        The index loop preserves MediaPipe landmark ordering. Confidence controls
+        whether a measurement updates the EMA; the hold counter is bounded so a
+        stale point cannot remain usable after a sustained occlusion.
+        """
         if len(self.previous) != len(landmarks):
             self.previous = [None] * len(landmarks)
             self.missing_frames = [0] * len(landmarks)
@@ -190,6 +223,11 @@ def draw_pose(
     *,
     upper_body_only: bool = False,
 ) -> np.ndarray:
+    """Draw only sufficiently visible landmark connections onto ``frame``.
+
+    ``upper_body_only`` is used by seated tricep tracking, which intentionally
+    does not require hips or legs to be present in the camera image.
+    """
     height, width = frame.shape[:2]
     points: dict[int, tuple[int, int]] = {}
     for index, lm in enumerate(landmarks):
@@ -200,9 +238,11 @@ def draw_pose(
     connections = (
         UPPER_BODY_POSE_CONNECTIONS if upper_body_only else POSE_CONNECTIONS
     )
+    # Draw an edge only when both endpoint indices survived visibility filtering.
     for start, end in connections:
         if start in points and end in points:
             cv2.line(frame, points[start], points[end], (63, 220, 170), 3, cv2.LINE_AA)
+    # Draw points after edges so joints stay visible where several bones meet.
     for point in points.values():
         cv2.circle(frame, point, 5, (255, 215, 90), -1, cv2.LINE_AA)
         cv2.circle(frame, point, 7, (18, 27, 36), 1, cv2.LINE_AA)
@@ -217,6 +257,7 @@ def draw_status(
     angles: dict[str, float],
     arm_reps: dict[str, int] | None = None,
 ) -> np.ndarray:
+    """Render count, phase, concise feedback, and finite angle measurements."""
     height, width = frame.shape[:2]
     panel_height = min(170, max(140, height // 3))
     overlay = frame.copy()
@@ -231,6 +272,7 @@ def draw_status(
             (18, 64), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (255, 215, 90), 2, cv2.LINE_AA,
         )
     y = 94
+    # Limit overlay text to two short cues so it does not cover the camera view.
     for message in feedback[:2]:
         cv2.putText(frame, message[:66], (18, y), cv2.FONT_HERSHEY_SIMPLEX, 0.49, (232, 240, 246), 1, cv2.LINE_AA)
         y += 22

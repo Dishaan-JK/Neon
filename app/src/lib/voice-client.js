@@ -1,9 +1,16 @@
 import { assetPath } from './asset-path.js';
 
+/**
+ * Plays the pre-generated PCM phrase bank; it does not run a speech model.
+ * LiveSession.svelte initializes/unmutes it in response to user interaction and
+ * feeds workout-session.js events into say(). Asset URLs share assetPath.js's
+ * deployment-prefix handling, and callbacks report loading/playback diagnostics.
+ */
 const MANIFEST_URL = 'voice-bank/manifest.json';
 const AUDIO_URL = 'voice-bank/clips.pcm16';
 
 export function createVoiceClient({ onProgress = () => {}, onError = () => {}, onBackend = () => {}, onPlayback = () => {} } = {}) {
+  /** Create one queued audio player; callers dispose it when a session ends. */
   let context;
   let source;
   let muted = false;
@@ -16,6 +23,7 @@ export function createVoiceClient({ onProgress = () => {}, onError = () => {}, o
   const clips = new Map();
 
   function activateAudio() {
+    /** Resume Web Audio within the browser's user-gesture audio policy. */
     try {
       if (!context) {
         const AudioContextClass = globalThis.AudioContext || globalThis.webkitAudioContext;
@@ -33,12 +41,14 @@ export function createVoiceClient({ onProgress = () => {}, onError = () => {}, o
   }
 
   function initialize() {
+    /** Share one bank-load promise across repeated initialization requests. */
     if (initialization) return initialization;
     initialization = loadClipBank();
     return initialization;
   }
 
   async function loadClipBank() {
+    /** Validate the manifest and PCM bytes, then decode every phrase into buffers. */
     onProgress({ progress: 0.05, stage: 'Loading local voice clips' });
     const [manifestResponse, audioResponse] = await Promise.all([
       fetch(assetPath(MANIFEST_URL)),
@@ -56,6 +66,7 @@ export function createVoiceClient({ onProgress = () => {}, onError = () => {}, o
     const data = new DataView(pcm);
     const clipEntries = Object.entries(manifest.clips);
     if (clipEntries.length < 102) throw new Error('The local voice pack is missing workout phrases.');
+    // Validate and decode each descriptor before making a phrase playable.
     for (let index = 0; index < clipEntries.length; index += 1) {
       const [phrase, descriptor] = clipEntries[index];
       const { offsetBytes, byteLength, sampleCount, sampleRate } = descriptor ?? {};
@@ -69,6 +80,7 @@ export function createVoiceClient({ onProgress = () => {}, onError = () => {}, o
       const channel = buffer.getChannelData(0);
       let peak = 0;
       let squareSum = 0;
+      // Convert little-endian signed PCM16 to Web Audio floats and measure levels.
       for (let sampleIndex = 0; sampleIndex < sampleCount; sampleIndex += 1) {
         const sample = data.getInt16(offsetBytes + sampleIndex * 2, true) / 32768;
         channel[sampleIndex] = sample;
@@ -94,6 +106,7 @@ export function createVoiceClient({ onProgress = () => {}, onError = () => {}, o
   }
 
   function say(text) {
+    /** Queue only known phrases; unsupported text cannot trigger remote speech. */
     if (disposed || muted || !text) return;
     const phrase = String(text);
     const clip = clips.get(phrase);
@@ -107,6 +120,7 @@ export function createVoiceClient({ onProgress = () => {}, onError = () => {}, o
   }
 
   function setMuted(value) {
+    /** Muting advances the epoch so queued/stale callbacks cannot restart sound. */
     muted = Boolean(value);
     if (!muted) return;
     epoch += 1;
@@ -121,6 +135,7 @@ export function createVoiceClient({ onProgress = () => {}, onError = () => {}, o
   }
 
   async function playNext() {
+    /** Serialize queued clips and advance the queue on either success or error. */
     if (playing || muted || disposed || playbackQueue.length === 0) return;
     if (!context) {
       onError('Tap the voice control to enable audio playback.');
@@ -163,6 +178,7 @@ export function createVoiceClient({ onProgress = () => {}, onError = () => {}, o
   }
 
   function dispose() {
+    /** Release queued clips and audio resources when the owning session closes. */
     if (disposed) return;
     disposed = true;
     playbackQueue = [];

@@ -13,6 +13,9 @@
 #include <thread>
 #include <vector>
 
+// JNI implementation behind QwenGgufRuntime.kt. NeonBridge serializes access to
+// one Runtime; this file owns llama.cpp model/context lifetime, prompt formatting,
+// token decoding, generation cancellation, and translation of C++ errors to Java.
 namespace {
 
 constexpr const char *QWEN_LOG_TAG = "AndroidAgentQwen";
@@ -27,6 +30,7 @@ struct InferenceTrace {
     explicit InferenceTrace(int requested) : requestedTokens(requested) {}
 
     ~InferenceTrace() {
+        // RAII reports successful and failed calls alike when a native stack unwinds.
         const auto ended = std::chrono::steady_clock::now();
         const auto totalMs = std::chrono::duration_cast<std::chrono::milliseconds>(ended - started).count();
         const auto prefillMs = prefillFinished.time_since_epoch().count() == 0
@@ -45,6 +49,7 @@ struct Runtime {
     const llama_vocab *vocab = nullptr;
 
     ~Runtime() {
+        // Free context before model because the context refers to model metadata.
         if (context != nullptr) llama_free(context);
         if (model != nullptr) llama_model_free(model);
     }
@@ -80,6 +85,8 @@ struct GenerationGuard {
             guard->timedOut.store(true, std::memory_order_relaxed);
             return true;
         }
+        // JNI environments are thread-local; attach native inference workers only
+        // for the duration of checking the Java caller's interrupted flag.
         JNIEnv *env = nullptr;
         const bool attach = guard->vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) == JNI_EDETACHED;
         if (attach && guard->vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return true;
@@ -93,11 +100,14 @@ struct GenerationGuard {
 };
 
 void throwJava(JNIEnv *env, const char *message) {
+    // Keep all native failure paths visible to Kotlin as IllegalStateException.
     jclass exception = env->FindClass("java/lang/IllegalStateException");
     if (exception != nullptr) env->ThrowNew(exception, message);
 }
 
 std::vector<llama_token> tokenize(const llama_vocab *vocab, const std::string &text) {
+    // llama_tokenize first reports required capacity as a negative count, then
+    // fills a correctly sized vector on the second call.
     int32_t count = llama_tokenize(vocab, text.c_str(), static_cast<int32_t>(text.size()), nullptr, 0, true, true);
     if (count >= 0 || count == INT32_MIN) throw std::runtime_error("Qwen prompt tokenization failed.");
     std::vector<llama_token> tokens(static_cast<size_t>(-count));
@@ -110,11 +120,14 @@ std::vector<llama_token> tokenize(const llama_vocab *vocab, const std::string &t
 
 void decodeTokens(llama_context *context, const std::vector<llama_token> &tokens, int32_t firstPosition) {
     constexpr int32_t BATCH_SIZE = 256;
+    // Split long prompts into bounded llama batches to respect context settings.
     for (size_t offset = 0; offset < tokens.size(); offset += BATCH_SIZE) {
         const int32_t count = static_cast<int32_t>(std::min<size_t>(BATCH_SIZE, tokens.size() - offset));
         llama_batch batch = llama_batch_init(count, 0, 1);
         if (batch.token == nullptr) throw std::runtime_error("Qwen inference batch allocation failed.");
         batch.n_tokens = count;
+        // Preserve absolute token positions and request logits only for the last
+        // prompt token, which is the first point used by the sampler.
         for (int32_t i = 0; i < count; ++i) {
             batch.token[i] = tokens[offset + static_cast<size_t>(i)];
             batch.pos[i] = static_cast<llama_pos>(firstPosition + static_cast<int32_t>(offset) + i);
@@ -129,6 +142,8 @@ void decodeTokens(llama_context *context, const std::vector<llama_token> &tokens
 }
 
 std::string applyChatTemplate(const llama_model *model, const std::string &system, const std::string &user) {
+    // Use the template embedded in the selected GGUF rather than assuming one
+    // chat-token format for all imported models.
     const char *chatTemplate = llama_model_chat_template(model, nullptr);
     if (chatTemplate == nullptr) throw std::runtime_error("The downloaded GGUF has no supported chat template.");
     llama_chat_message messages[] = {
@@ -148,6 +163,7 @@ std::string applyChatTemplate(const llama_model *model, const std::string &syste
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_example_androidagent_agent_QwenGgufRuntime_nativeCreate(JNIEnv *env, jobject, jstring modelPath) {
+    // Create a CPU-only model/context; the Java owner stores this pointer as Long.
     const char *path = env->GetStringUTFChars(modelPath, nullptr);
     if (path == nullptr) return 0;
     std::unique_ptr<Runtime> runtime = std::make_unique<Runtime>();
@@ -182,6 +198,8 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_example_androidagent_agent_QwenGgufRuntime_nativeGenerate(JNIEnv *env, jobject, jlong handle,
                                                                     jstring systemPrompt, jstring userPrompt,
                                                                     jint maxTokens, jint timeoutSeconds) {
+    // Convert Java prompts, clear prior KV memory, prefill, then sample tokens
+    // until EOS, the requested limit, context capacity, cancellation, or timeout.
     auto *runtime = reinterpret_cast<Runtime *>(handle);
     if (runtime == nullptr || runtime->context == nullptr) {
         throwJava(env, "Qwen runtime is not initialized.");
@@ -225,6 +243,7 @@ Java_com_example_androidagent_agent_QwenGgufRuntime_nativeGenerate(JNIEnv *env, 
         if (sampler == nullptr) throw std::runtime_error("Qwen sampler initialization failed.");
         std::string output;
         int32_t position = static_cast<int32_t>(promptTokens.size());
+        // Greedy sampling makes local coaching deterministic for a fixed model/prompt.
         for (int32_t i = 0; i < maxTokens; ++i) {
             guard.check();
             const llama_token token = llama_sampler_sample(sampler.get(), runtime->context, -1);
@@ -255,6 +274,8 @@ Java_com_example_androidagent_agent_QwenGgufRuntime_nativeGenerate(JNIEnv *env, 
 extern "C" JNIEXPORT jint JNICALL
 Java_com_example_androidagent_agent_QwenGgufRuntime_nativePromptTokens(JNIEnv *env, jobject, jlong handle,
                                                                         jstring systemPrompt, jstring userPrompt) {
+    // Match the exact chat-template/tokenizer path used by generation so Kotlin
+    // can avoid prompts that would exceed the fixed context window.
     auto *runtime = reinterpret_cast<Runtime *>(handle);
     if (runtime == nullptr) { throwJava(env, "Qwen runtime is closed."); return 0; }
     const char *system = env->GetStringUTFChars(systemPrompt, nullptr);
@@ -275,6 +296,7 @@ Java_com_example_androidagent_agent_QwenGgufRuntime_nativePromptTokens(JNIEnv *e
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_example_androidagent_agent_QwenGgufRuntime_nativeDestroy(JNIEnv *, jobject, jlong handle) {
+    // Delete the RAII runtime before releasing llama.cpp's global backend state.
     delete reinterpret_cast<Runtime *>(handle);
     llama_backend_free();
 }

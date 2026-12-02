@@ -1,4 +1,11 @@
-"""Geometry helpers for pose landmarks."""
+"""Geometry helpers for pose landmarks.
+
+This module is the math layer used by ``pose_coach.exercises`` to turn
+MediaPipe's normalized landmark coordinates into distances and joint angles.
+It has no dependency on MediaPipe or OpenCV, so the geometry can be reused and
+tested independently. The ``*_with_aspect`` functions correct x coordinates
+before measuring because normalized x and y values use different pixel scales.
+"""
 
 from __future__ import annotations
 
@@ -9,7 +16,11 @@ from typing import Sequence
 def normalized_distance(
     a: Sequence[float], b: Sequence[float], aspect_ratio: float = 1.0
 ) -> float:
-    """Return image-space distance between points with normalized coordinates."""
+    """Return aspect-corrected point distance; invalid geometry yields infinity.
+
+    ``exercises`` uses this to compare landmark movement across frames without
+    treating horizontal and vertical normalized units as the same pixel size.
+    """
     if not math.isfinite(aspect_ratio) or aspect_ratio <= 0:
         return float("inf")
     dx = (float(b[0]) - float(a[0])) * aspect_ratio
@@ -25,7 +36,11 @@ def angle_degrees(
     c: Sequence[float],
     aspect_ratio: float = 1.0,
 ) -> float:
-    """Return the 2D angle ABC in degrees, with the vertex at B."""
+    """Return angle ABC in degrees, forwarding to the aspect-corrected helper.
+
+    This convenience entry point keeps callers that do not need to name the
+    correction explicitly on the same geometry implementation.
+    """
     return angle_degrees_with_aspect(a, b, c, aspect_ratio=aspect_ratio)
 
 
@@ -39,6 +54,9 @@ def angle_degrees_with_aspect(
 
     MediaPipe normalizes x by frame width and y by frame height. Scaling x by
     width/height restores equal pixel units without needing the original size.
+    ``pose_coach.exercises`` supplies shoulder/elbow/wrist or hip/knee/ankle
+    triples. Invalid aspect ratios, coordinates, and zero-length segments
+    return NaN so state machines can reject the measurement instead of counting.
     """
     if not math.isfinite(aspect_ratio) or aspect_ratio <= 0:
         return float("nan")
@@ -59,14 +77,20 @@ def angle_degrees_with_aspect(
 def angle_from_vertical(
     a: Sequence[float], b: Sequence[float], aspect_ratio: float = 1.0
 ) -> float:
-    """Return the absolute angle of segment A->B from image vertical."""
+    """Return the absolute angle of segment A->B from image vertical.
+
+    Used by form checks that care about torso inclination but not its direction.
+    """
     return angle_from_vertical_with_aspect(a, b, aspect_ratio=aspect_ratio)
 
 
 def angle_from_vertical_with_aspect(
     a: Sequence[float], b: Sequence[float], aspect_ratio: float
 ) -> float:
-    """Return a pixel-corrected angle from vertical for normalized points."""
+    """Return a pixel-corrected angle from vertical for normalized points.
+
+    Non-finite or degenerate inputs return NaN for the caller's validation path.
+    """
     if not math.isfinite(aspect_ratio) or aspect_ratio <= 0:
         return float("nan")
     dx = (float(b[0]) - float(a[0])) * aspect_ratio
@@ -81,7 +105,11 @@ def angle_from_vertical_with_aspect(
 def signed_angle_from_vertical_with_aspect(
     a: Sequence[float], b: Sequence[float], aspect_ratio: float
 ) -> float:
-    """Return signed torso tilt from vertical for normalized coordinates."""
+    """Return signed torso tilt from vertical for normalized coordinates.
+
+    The sign distinguishes leaning left from right; curl/tricep cycle checks use
+    the change in this value to invalidate reps with excessive torso movement.
+    """
     if not math.isfinite(aspect_ratio) or aspect_ratio <= 0:
         return float("nan")
     dx = (float(b[0]) - float(a[0])) * aspect_ratio

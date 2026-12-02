@@ -1,3 +1,4 @@
+/** Convert Vite output into compressed Rust include_bytes! launcher assets. */
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,7 +11,9 @@ const compressedRoot = path.join(launcherRoot, 'site-gzip');
 const generatedFile = path.join(launcherRoot, 'src', 'site_assets.rs');
 
 async function listFiles(directory, prefix = '') {
+  /** Recursively enumerate files using stable relative paths for generated Rust. */
   const result = [];
+  // Recurse into folders and collect regular files for deterministic sorting.
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
     const absolute = path.join(directory, entry.name);
@@ -31,6 +34,7 @@ if (!files.includes('models/pose_landmarker_lite.task')) {
 await rm(compressedRoot, { recursive: true, force: true });
 await mkdir(compressedRoot, { recursive: true });
 
+// Compress every web asset and emit one compile-time Rust slice per URL path.
 const assetEntries = await Promise.all(files.map(async (name) => {
   const source = await readFile(path.join(distRoot, ...name.split('/')));
   const compressed = gzipSync(source, { level: 9 });

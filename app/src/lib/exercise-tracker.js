@@ -1,3 +1,9 @@
+/**
+ * Browser pose-to-repetition rules used only by pose.worker.js. The worker
+ * supplies MediaPipe image/world landmarks and frame dimensions; this module
+ * returns counters, phase, cue, and angle data to monitor.js, which reports it
+ * to the Svelte session controller. It owns no camera, DOM, or persistence code.
+ */
 const ARMS = {
   left: { shoulder: 11, elbow: 13, wrist: 15, hip: 23 },
   right: { shoulder: 12, elbow: 14, wrist: 16, hip: 24 },
@@ -18,6 +24,8 @@ const CURL_EXTENDED_DEGREES = 145;
 const CURL_START_BELOW_MARGIN = 0.015;
 
 function angle(a, b, c, aspect) {
+  // Image-space angle corrects x for frame aspect ratio so joints are not
+  // distorted by normalized coordinates; null signals unusable geometry.
   if (!valid(a) || !valid(b) || !valid(c)) return null;
   const ax = (a.x - b.x) * aspect;
   const ay = a.y - b.y;
@@ -30,10 +38,12 @@ function angle(a, b, c, aspect) {
 }
 
 function valid3D(point) {
+  /** World landmarks are preferred for side views only when all XYZ values exist. */
   return valid(point) && Number.isFinite(point.z);
 }
 
 function angle3D(a, b, c) {
+  /** Measure the elbow in world space to reduce side-view projection errors. */
   if (!valid3D(a) || !valid3D(b) || !valid3D(c)) return null;
   const ax = a.x - b.x;
   const ay = a.y - b.y;
@@ -48,10 +58,12 @@ function angle3D(a, b, c) {
 }
 
 function distance3D(a, b) {
+  /** Used to compare anatomical shoulder-to-elbow pairings in 3D. */
   return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 }
 
 function updateCameraView(state, landmarks, aspect) {
+  /** Hysteresis avoids switching front/side measurement mode on one noisy frame. */
   if (!visible(landmarks, [11, 12, 23, 24], 0.35)) return state.mode;
   const shoulders = center(landmarks[11], landmarks[12]);
   const hips = center(landmarks[23], landmarks[24]);
@@ -77,11 +89,13 @@ function updateCameraView(state, landmarks, aspect) {
     state.candidate = candidate;
     state.candidateFrames = 1;
   }
+  // Require four consistent observations before changing the current view.
   if (state.candidateFrames >= 4) state.mode = candidate;
   return state.mode;
 }
 
 function updateArmPairing(state, imageLandmarks, worldLandmarks, aspect, cameraView) {
+  /** Detect crossed landmark identity in side views and debounce the correction. */
   if (cameraView !== 'side') {
     state.mode = 'direct';
     state.candidate = null;
@@ -120,16 +134,19 @@ function updateArmPairing(state, imageLandmarks, worldLandmarks, aspect, cameraV
     state.candidate = candidate;
     state.candidateFrames = 1;
   }
+  // A three-frame confirmation prevents one bad pose from swapping the arms.
   if (state.candidateFrames >= 3) state.mode = candidate;
   return state.mode;
 }
 
 function center(a, b) {
+  /** Midpoint helper for the torso reference used by curl sway checks. */
   if (!valid(a) || !valid(b)) return null;
   return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
 }
 
 function torso(landmarks, aspect) {
+  /** Build a hip-anchored torso baseline; arm movement should not move its origin. */
   const shoulders = center(landmarks[11], landmarks[12]);
   const hips = center(landmarks[23], landmarks[24]);
   if (!shoulders || !hips) return null;
@@ -143,10 +160,12 @@ function torso(landmarks, aspect) {
 }
 
 function visible(landmarks, indexes, limit = 0.35) {
+  /** Require every landmark in a body chain to be valid and above confidence. */
   return indexes.every((index) => valid(landmarks[index]) && confidence(landmarks[index]) >= limit);
 }
 
 function visibleCurlChain(landmarks, indexes) {
+  /** Curl tracking uses stricter confidence and in-frame bounds than drawing. */
   return indexes.every((index) => {
     const point = landmarks[index];
     return valid(point)
@@ -157,10 +176,12 @@ function visibleCurlChain(landmarks, indexes) {
 }
 
 function makeArm() {
+  /** Initialize one arm's independent repetition cycle and debounce state. */
   return { reps: 0, endpoint: null, active: false, bent: false, valid: true, origin: null, candidate: null, candidateFrames: 0 };
 }
 
 function resetArmCycle(state) {
+  /** Forget an incomplete cycle after occlusion without erasing its rep count. */
   state.endpoint = null;
   state.active = false;
   state.bent = false;
@@ -171,12 +192,14 @@ function resetArmCycle(state) {
 }
 
 function observeArm(state, rawAngle, low, high, reference, confirm = 2, trackTorso = true) {
+  /** Advance a confirmed high-flex-high cycle and optionally gate it on torso stability. */
   const candidate = rawAngle <= low ? 'flexed' : rawAngle >= high ? 'extended' : null;
   if (candidate === state.candidate) state.candidateFrames += 1;
   else {
     state.candidate = candidate;
     state.candidateFrames = candidate ? 1 : 0;
   }
+  // Intermediate angles reset endpoint confirmation, filtering landmark jitter.
   if (!candidate || state.candidateFrames < confirm) return null;
 
   if (state.endpoint === null) {
@@ -190,6 +213,7 @@ function observeArm(state, rawAngle, low, high, reference, confirm = 2, trackTor
     return null;
   }
 
+  // Once a cycle begins, any excessive drift invalidates only that cycle.
   if (trackTorso && state.active && state.origin && reference) {
     const dx = (reference.center.x - state.origin.center.x) * 1;
     const dy = reference.center.y - state.origin.center.y;
@@ -220,6 +244,12 @@ function observeArm(state, rawAngle, low, high, reference, confirm = 2, trackTor
 }
 
 export function createExerciseTracker(exerciseId) {
+  /**
+   * Create state for one exercise. update() is called once per worker frame;
+   * it selects exercise-specific rules and returns a UI-neutral status object.
+   * Curl counts arms independently, tricep locks one visible raised arm, and
+   * squat locks one side through a stable bottom-to-standing cycle.
+   */
   const arms = { left: makeArm(), right: makeArm() };
   let squat = { endpoint: null, bent: false, reps: 0, candidate: null, frames: 0, side: null };
   let tricep = { endpoint: null, bent: false, reps: 0, candidate: null, candidateFrames: 0, side: null };
@@ -240,6 +270,7 @@ export function createExerciseTracker(exerciseId) {
     get rightReps() { return arms.right.reps; },
     setFrameSize(width, height) { frameWidth = width; frameHeight = height; },
     update(landmarks, worldLandmarks = null) {
+      // Convert normalized x distances to frame proportions before geometry.
       const aspect = frameWidth / Math.max(1, frameHeight);
       if (!landmarks?.length) {
         if (exerciseId === 'curl') Object.values(arms).forEach(resetArmCycle);
@@ -256,6 +287,7 @@ export function createExerciseTracker(exerciseId) {
         let visibleArms = 0;
         let waitingForLoweredStart = false;
         let palmAboveElbow = false;
+        // Evaluate left/right separately so each arm can complete its own cycle.
         for (const [side, ids] of Object.entries(ARMS)) {
           const otherIds = ARMS[side === 'left' ? 'right' : 'left'];
           const elbowIndex = pairing === 'swapped' ? otherIds.elbow : ids.elbow;
@@ -309,6 +341,7 @@ export function createExerciseTracker(exerciseId) {
         if (!headPoints.length) return output(tricep.reps, 'Find your position', 'Keep your head and arm in view');
         const headY = headPoints.map((p) => p.y).reduce((a, b) => Math.min(a, b), 1);
         let selected = null;
+        // Keep an already selected arm through a rep to avoid mid-cycle switching.
         for (const [side, ids] of Object.entries(ARMS)) {
           if (tricep.side && side !== tricep.side) continue;
           const chain = [ids.shoulder, ids.elbow, ids.wrist];
@@ -335,6 +368,7 @@ export function createExerciseTracker(exerciseId) {
       }
 
       let selected = null;
+      // Select the more visible side once, then retain it until the cycle ends.
       for (const [side, ids] of Object.entries(SQUAT_SIDES)) {
         if (squat.side && side !== squat.side) continue;
         const chain = [ids.shoulder, ids.hip, ids.knee, ids.ankle];
@@ -371,6 +405,7 @@ export function createExerciseTracker(exerciseId) {
 }
 
 function angleFromVertical(a, b, aspect) {
+  /** Return absolute trunk inclination for the squat recline guard. */
   if (!valid(a) || !valid(b)) return null;
   return Math.abs(Math.atan2((a.x - b.x) * aspect, b.y - a.y) * 180 / Math.PI);
 }

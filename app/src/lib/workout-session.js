@@ -1,7 +1,13 @@
+/**
+ * Pure workout prescription state machine. LiveSession.svelte feeds cumulative
+ * pose reps and timer ticks into this module; it emits events that the UI and
+ * voice-client.js can announce. workout-store.js persists the resulting record.
+ */
 const COUNT_IN_MS = 3_000;
 const REST_MS = 30_000;
 
 export function validatePrescription(sets, repsPerSet) {
+  /** Bound user-entered plans before timers or rep counters are initialized. */
   const parsedSets = Number(sets);
   const parsedReps = Number(repsPerSet);
   if (!Number.isInteger(parsedSets) || parsedSets < 1 || parsedSets > 20) {
@@ -14,6 +20,7 @@ export function validatePrescription(sets, repsPerSet) {
 }
 
 export function createWorkoutSession(sets, repsPerSet) {
+  /** Keep set timing/counting deterministic and independent from Svelte state. */
   const { plannedSets, targetRepsPerSet } = validatePrescription(sets, repsPerSet);
   let phase = 'waiting';
   let currentSet = 1;
@@ -24,6 +31,7 @@ export function createWorkoutSession(sets, repsPerSet) {
   const completedSetReps = [];
 
   function begin(now, cumulativeReps) {
+    /** Start only once and baseline the tracker to avoid counting old reps. */
     if (phase !== 'waiting') return [];
     lastObservedReps = safeCount(cumulativeReps);
     phase = 'countdown';
@@ -32,12 +40,15 @@ export function createWorkoutSession(sets, repsPerSet) {
   }
 
   function observeReps(cumulativeReps, now) {
+    /** Convert tracker counter increases into per-rep and set-complete events. */
     const nextTotal = safeCount(cumulativeReps);
     const increase = nextTotal - lastObservedReps;
     lastObservedReps = nextTotal;
     if (phase !== 'active' || increase <= 0) return [];
 
     const events = [];
+    // Process each newly observed rep so callers hear every count, even if a
+    // worker reports multiple completed reps between UI updates.
     for (let i = 0; i < increase && repsThisSet < targetRepsPerSet; i += 1) {
       repsThisSet += 1;
       totalReps += 1;
@@ -56,6 +67,7 @@ export function createWorkoutSession(sets, repsPerSet) {
   }
 
   function readyForNextSet(now, cumulativeReps) {
+    /** Begin the next set after the user acknowledges the completed rest. */
     if (phase !== 'ready' || currentSet >= plannedSets) return [];
     currentSet += 1;
     repsThisSet = 0;
@@ -66,6 +78,7 @@ export function createWorkoutSession(sets, repsPerSet) {
   }
 
   function tick(now) {
+    /** Advance countdown/rest deadlines; callers schedule this with a timer. */
     if (now < deadline) return [];
     if (phase === 'countdown') {
       phase = 'active';
@@ -81,6 +94,7 @@ export function createWorkoutSession(sets, repsPerSet) {
   }
 
   function snapshot(now = Date.now()) {
+    /** Return a copy for rendering, including remaining countdown/rest seconds. */
     return {
       phase,
       currentSet,
@@ -96,6 +110,7 @@ export function createWorkoutSession(sets, repsPerSet) {
   }
 
   function result() {
+    /** Capture completed sets and any partial active set for history storage. */
     const setReps = [...completedSetReps];
     if (phase === 'active' && repsThisSet > 0) setReps.push(repsThisSet);
     return {
@@ -113,5 +128,6 @@ export function createWorkoutSession(sets, repsPerSet) {
 }
 
 function safeCount(value) {
+  /** Ignore invalid/decreasing tracker values instead of corrupting totals. */
   return Number.isSafeInteger(value) && value >= 0 ? value : 0;
 }

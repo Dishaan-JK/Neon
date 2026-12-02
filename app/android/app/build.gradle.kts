@@ -1,3 +1,5 @@
+// Android wrapper build: packages the WebView host, JNI llama runtime, bundled
+// assets, and Kotlin bridge. ABI filters must match the native build script.
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {

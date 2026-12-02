@@ -1,6 +1,13 @@
 import { assetPath } from './asset-path.js';
 
+/**
+ * Camera and frame scheduling boundary for the live workout. LiveSession.svelte
+ * calls this function; it gets browser camera frames, sends transferable bitmaps
+ * to pose.worker.js, draws returned landmarks, and reports worker state. It owns
+ * teardown so aborts release the camera, worker, video element, and canvas.
+ */
 export async function startPoseMonitor(video, canvas, exerciseId, onState, onStatus, signal) {
+  /** Start one camera session and resolve only after the worker is ready. */
   if (!navigator.mediaDevices?.getUserMedia) {
     const secureHint = !window.isSecureContext ? ' Open the app over HTTPS to enable the camera.' : '';
     throw new Error(`Camera access is unavailable in this browser.${secureHint}`);
@@ -33,6 +40,7 @@ export async function startPoseMonitor(video, canvas, exerciseId, onState, onSta
   let readyReject = () => {};
   const context = canvas.getContext('2d', { alpha: true });
   const stop = () => {
+    // Stop is idempotent because abort, component teardown, and errors can race.
     if (stopped) return;
     stopped = true;
     cancelAnimationFrame(frame);
@@ -93,6 +101,8 @@ export async function startPoseMonitor(video, canvas, exerciseId, onState, onSta
     const loop = (now) => {
       if (stopped) return;
       frame = requestAnimationFrame(loop);
+      // Keep one inference in flight and cap work near 13 fps; otherwise queued
+      // frames would make feedback lag behind the person exercising.
       if (processing || now - lastFrameAt < 75 || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
       processing = true;
       lastFrameAt = now;
@@ -115,6 +125,7 @@ export async function startPoseMonitor(video, canvas, exerciseId, onState, onSta
 }
 
 function drawPose(context, canvas, video, landmarks, exerciseId) {
+  /** Mirror and paint the worker's landmarks over the corresponding camera frame. */
   const width = video.videoWidth || 640;
   const height = video.videoHeight || 480;
   if (canvas.width !== width || canvas.height !== height) {
@@ -130,6 +141,7 @@ function drawPose(context, canvas, video, landmarks, exerciseId) {
   context.strokeStyle = 'rgba(202, 247, 113, .82)';
   const hiddenArmPoints = new Set();
   if (exerciseId === 'curl') {
+    // Hide an arm's distal skeleton when its core chain is not confidently tracked.
     for (const [shoulder, elbow, wrist, handA, handB, handC] of [
       [11, 13, 15, 17, 19, 21],
       [12, 14, 16, 18, 20, 22],
@@ -138,6 +150,7 @@ function drawPose(context, canvas, video, landmarks, exerciseId) {
       if (!armVisible) [elbow, wrist, handA, handB, handC].forEach((index) => hiddenArmPoints.add(index));
     }
   }
+  // Draw only edges whose endpoints passed the confidence and range checks.
   for (const [from, to] of CONNECTIONS) {
     const a = landmarks[from];
     const b = landmarks[to];
@@ -149,6 +162,7 @@ function drawPose(context, canvas, video, landmarks, exerciseId) {
     context.stroke();
   }
   context.fillStyle = '#e9ffb8';
+  // Paint points after lines so joint markers remain visible at intersections.
   for (const [index, point] of landmarks.entries()) {
     if (hiddenArmPoints.has(index) || !visiblePosePoint(point)) continue;
     context.beginPath();
@@ -159,6 +173,7 @@ function drawPose(context, canvas, video, landmarks, exerciseId) {
 }
 
 function visiblePosePoint(point, minimumConfidence = 0.35) {
+  /** Reject off-frame and low-confidence points before canvas coordinate math. */
   return point
     && Number.isFinite(point.x) && point.x >= 0 && point.x <= 1
     && Number.isFinite(point.y) && point.y >= 0 && point.y <= 1

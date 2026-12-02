@@ -1,5 +1,10 @@
 #![cfg_attr(not(target_os = "windows"), allow(dead_code))]
 
+// Windows desktop host for the Svelte bundle. prepare-windows-package.mjs
+// generates site_assets.rs from compressed dist files; this module validates
+// those files, serves them on loopback, and opens the browser. Request helpers
+// below restrict access to local clients and prevent path traversal.
+
 #[cfg(not(target_os = "windows"))]
 compile_error!("The Neon Form Coach desktop launcher is Windows-only.");
 
@@ -17,6 +22,7 @@ const APP_PORT: u16 = 49_731;
 const APP_ID_HEADER: &str = "X-Neon-Form-Coach: NeonFormCoach";
 
 fn main() {
+    // Keep the console open after startup failures so the user can read the cause.
     if let Err(error) = run() {
         eprintln!("Neon Form Coach could not start: {error}");
         eprintln!("Press Enter to close this window.");
@@ -27,6 +33,7 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
+    // Validate package contents before claiming the fixed private loopback port.
     check_embedded_app()?;
     println!("Neon Form Coach startup checks passed.");
     println!("Checking a private local address...");
@@ -60,6 +67,7 @@ fn run() -> Result<(), String> {
     println!("The app is available only on this PC. Close this window to stop it.");
 
     let browser_url = url.clone();
+    // Delay browser launch briefly so the listener is ready before navigation.
     thread::spawn(move || {
         thread::sleep(Duration::from_millis(250));
         if let Err(error) = open_default_browser(&browser_url) {
@@ -68,6 +76,8 @@ fn run() -> Result<(), String> {
         }
     });
 
+    // Serve each local browser request on its own thread so asset transfers do
+    // not block the listener from accepting the next request.
     for incoming in listener.incoming() {
         match incoming {
             Ok(stream) => {
@@ -82,6 +92,8 @@ fn run() -> Result<(), String> {
 }
 
 fn is_existing_app(address: SocketAddr) -> bool {
+    // Distinguish a second launcher instance from an unrelated port collision by
+    // checking the private application-identification response header.
     let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_secs(1)) else {
         return false;
     };
@@ -98,6 +110,7 @@ fn is_existing_app(address: SocketAddr) -> bool {
     if reader.read_line(&mut line).is_err() || !line.starts_with("HTTP/1.") {
         return false;
     }
+    // Read response headers until the blank line; stop if the peer closes early.
     loop {
         line.clear();
         if reader.read_line(&mut line).is_err() || line.is_empty() || line == "\r\n" || line == "\n"
@@ -118,6 +131,8 @@ fn is_existing_app(address: SocketAddr) -> bool {
 }
 
 fn check_embedded_app() -> Result<(), String> {
+    // Check required runtime assets now so the user gets a build error rather
+    // than a broken page after the browser opens.
     if site_assets::ASSETS.is_empty() {
         return Err("No web app files are included. Rebuild the Windows package.".into());
     }
@@ -159,6 +174,8 @@ fn check_embedded_app() -> Result<(), String> {
 }
 
 fn serve(mut stream: TcpStream) {
+    // Each request passes peer, Host, method, and normalized-path gates before
+    // an embedded asset can be returned.
     if !stream
         .peer_addr()
         .is_ok_and(|address| address.ip().is_loopback())
@@ -232,6 +249,8 @@ fn serve(mut stream: TcpStream) {
         }
     };
 
+    // Serve exact files; extensionless paths are SPA routes and fall back to
+    // index.html, while missing file-like paths stay 404s.
     if let Some(contents) = asset(&path) {
         let content_type = content_type(&path);
         respond(
@@ -278,6 +297,8 @@ fn serve(mut stream: TcpStream) {
     }
 }
 
+// Parsed subset of HTTP needed by this static asset server; request bodies are
+// intentionally unused because the bundled app communicates locally in-browser.
 struct Request {
     method: String,
     path: String,
@@ -286,6 +307,8 @@ struct Request {
 }
 
 fn read_request(stream: &mut TcpStream) -> Result<Request, (u16, &'static str)> {
+    // Parse only the request line and Host header, with a total byte cap to keep
+    // this small static server bounded against oversized headers.
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     reader
@@ -303,6 +326,7 @@ fn read_request(stream: &mut TcpStream) -> Result<Request, (u16, &'static str)> 
     }
     let mut consumed = line.len();
     let mut host = String::new();
+    // Continue through header lines until the HTTP blank-line terminator.
     loop {
         line.clear();
         let bytes = reader
@@ -334,12 +358,15 @@ fn read_request(stream: &mut TcpStream) -> Result<Request, (u16, &'static str)> 
 }
 
 fn valid_host(host: &str) -> bool {
+    // Accept only loopback names so an external Host value cannot reuse this server.
     let host = host.trim_matches(['[', ']']);
     let hostname = host.rsplit_once(':').map_or(host, |(name, _)| name);
     hostname.eq_ignore_ascii_case("127.0.0.1") || hostname.eq_ignore_ascii_case("localhost")
 }
 
 fn normalize_path(raw: &str) -> Option<String> {
+    // Decode percent escapes before checking traversal, so encoded ``..`` and
+    // Windows separators cannot bypass the asset-path boundary.
     let bytes = raw.as_bytes();
     if bytes.first() != Some(&b'/') {
         return None;
@@ -370,6 +397,7 @@ fn normalize_path(raw: &str) -> Option<String> {
 }
 
 fn hex(byte: u8) -> Option<u8> {
+    // Convert one ASCII hex digit for percent-decoding in normalize_path.
     match byte {
         b'0'..=b'9' => Some(byte - b'0'),
         b'a'..=b'f' => Some(byte - b'a' + 10),
@@ -379,6 +407,7 @@ fn hex(byte: u8) -> Option<u8> {
 }
 
 fn asset(path: &str) -> Option<&'static [u8]> {
+    // Generated static table is the only source of bytes served by this process.
     site_assets::ASSETS
         .iter()
         .find(|(name, _)| *name == path)
@@ -386,6 +415,7 @@ fn asset(path: &str) -> Option<&'static [u8]> {
 }
 
 fn content_type(path: &str) -> &'static str {
+    // Return browser MIME types, with binary as the safe default for unknown files.
     match path
         .rsplit('.')
         .next()
@@ -419,6 +449,8 @@ fn respond(
     head_only: bool,
     gzip_encoded: bool,
 ) {
+    // HTML is revalidated on launch; hashed assets can be cached immutably.
+    // HEAD sends identical headers but omits the body to match HTTP semantics.
     let cache = if status == 200 && mime == "text/html; charset=utf-8" {
         "no-cache"
     } else {
@@ -440,6 +472,7 @@ fn respond(
 }
 
 fn reason(status: u16) -> &'static str {
+    // Supply a short reason phrase for error paths generated by read_request.
     match status {
         400 => "Bad Request",
         431 => "Request Header Fields Too Large",
@@ -448,6 +481,7 @@ fn reason(status: u16) -> &'static str {
 }
 
 fn open_default_browser(url: &str) -> Result<(), String> {
+    // Windows shell dispatches the URL to the user's configured default browser.
     Command::new("cmd")
         .args(["/C", "start", "", url])
         .spawn()

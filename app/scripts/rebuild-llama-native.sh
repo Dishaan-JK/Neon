@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Rebuild Android llama.cpp JNI libraries for both configured ABIs.
+# qwen_jni.cpp is called by QwenGgufRuntime.kt; resulting shared libraries are
+# staged into app/src/main/jniLibs for Gradle packaging.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -14,6 +17,7 @@ if [[ ! -x "$CMAKE_BIN" || ! -f "$NDK_ROOT/build/cmake/android.toolchain.cmake" 
 fi
 
 for ABI in arm64-v8a x86_64; do
+  # Map the Gradle ABI to the NDK target triple used to locate libc++.
   case "$ABI" in
     arm64-v8a) NDK_TARGET="aarch64-linux-android" ;;
     x86_64) NDK_TARGET="x86_64-linux-android" ;;

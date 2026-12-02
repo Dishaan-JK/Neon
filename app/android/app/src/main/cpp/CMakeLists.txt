@@ -1,3 +1,5 @@
+# Build the Android llama.cpp JNI library called by QwenGgufRuntime.kt.
+# rebuild-llama-native.sh selects ABI/toolchain; qwen_jni.cpp implements JNI.
 cmake_minimum_required(VERSION 3.22.1)
 project(neon_llama_jni LANGUAGES C CXX)
 

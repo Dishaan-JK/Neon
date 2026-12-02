@@ -1,3 +1,8 @@
+/**
+ * Build the bundled count/set phrase bank from Kokoro once at packaging time.
+ * Runtime voice-client.js consumes this manifest plus concatenated PCM; users
+ * do not download these weights or run synthesis when exercising.
+ */
 import { mkdir, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -39,6 +44,7 @@ const model = await KokoroTTS.from_pretrained(modelId, {
 const clips = [];
 const entries = {};
 let offsetBytes = 0;
+// Keep manifest ordering and byte offsets aligned with the concatenated PCM file.
 for (let index = 0; index < phrases.length; index += 1) {
   const text = phrases[index];
   const result = await model.generate(text, { voice, speed });
@@ -52,6 +58,7 @@ for (let index = 0; index < phrases.length; index += 1) {
   let peak = 0;
   const fadeInSamples = Math.min(Math.floor(sampleRate * 0.008), Math.floor(samples.length / 3));
   const fadeOutSamples = Math.min(Math.floor(sampleRate * 0.018), Math.floor(samples.length / 3));
+  // Convert float samples to bounded PCM16 and fade the edges to avoid clicks.
   for (let sampleIndex = 0; sampleIndex < samples.length; sampleIndex += 1) {
     const raw = Number.isFinite(samples[sampleIndex]) ? samples[sampleIndex] : 0;
     let gain = 1;
