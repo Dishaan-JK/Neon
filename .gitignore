@@ -5,3 +5,5 @@ __pycache__/
 .gpu-runtime/
 .claude/worktrees/
 models/openvino/
+# Local OpenCode state
+.opencode/

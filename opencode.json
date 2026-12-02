@@ -1,0 +1,91 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "qwen-coder",
+  "model": "ollama-gpu/qwen2.5-coder-14b",
+  "agents": {
+    "qwen-coder": {
+      "description": "Qwen2.5 Coder for implementation, paired with a Qwen3 checker",
+      "mode": "primary",
+      "system": "You are the coding agent for this repository. Use Qwen2.5 Coder for implementation. For code changes, ask the qwen-checker subagent (Qwen3) to inspect the result for correctness and regressions, then address any actionable findings before reporting. For read-only questions, answer directly. Use tools to inspect and change files; do not narrate deliberation.",
+      "permissions": [
+        { "action": "*", "resource": "*", "effect": "deny" },
+        { "action": "read", "resource": "*", "effect": "allow" },
+        { "action": "glob", "resource": "*", "effect": "allow" },
+        { "action": "grep", "resource": "*", "effect": "allow" },
+        { "action": "list", "resource": "*", "effect": "allow" },
+        { "action": "edit", "resource": "*", "effect": "allow" },
+        { "action": "shell", "resource": "*", "effect": "allow" },
+        { "action": "question", "resource": "*", "effect": "allow" },
+        { "action": "subagent", "resource": "qwen-checker", "effect": "allow" }
+      ],
+      "steps": 20
+    },
+    "qwen-checker": {
+      "description": "Qwen3 thinking and checking agent; reviews code without editing",
+      "mode": "subagent",
+      "model": "ollama-gpu/qwen3-14b#thinking",
+      "system": "You are the independent Qwen3 checking agent. Read the changed code and relevant context carefully. Think through edge cases, integration behavior, and regressions. Do not edit files. Return only actionable findings with file and line references, or say no actionable issues were found.",
+      "permissions": [
+        { "action": "*", "resource": "*", "effect": "deny" },
+        { "action": "read", "resource": "*", "effect": "allow" },
+        { "action": "glob", "resource": "*", "effect": "allow" },
+        { "action": "grep", "resource": "*", "effect": "allow" },
+        { "action": "list", "resource": "*", "effect": "allow" }
+      ],
+      "steps": 12
+    }
+  },
+  "providers": {
+    "ollama": {
+      "models": {
+        "qwen2.5-coder:14b": { "disabled": true },
+        "qwen3:14b": { "disabled": true }
+      }
+    },
+    "ollama-gpu": {
+      "name": "Ollama GPU (Vulkan)",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:11435/v1"
+      },
+      "models": {
+        "qwen2.5-coder-14b": {
+          "modelID": "qwen2.5-coder:14b",
+          "name": "Qwen2.5 Coder 14B · GPU coding",
+          "body": { "think": false, "temperature": 0.2 },
+          "capabilities": {
+            "tools": true,
+            "reasoning": { "supported": false },
+            "input": ["text"],
+            "output": ["text"]
+          },
+          "limit": { "context": 8192, "output": 4096 },
+          "variants": [
+            {
+              "id": "coding",
+              "body": { "think": false, "temperature": 0.2, "max_tokens": 4096 }
+            }
+          ]
+        },
+        "qwen3-14b": {
+          "modelID": "qwen3:14b",
+          "name": "Qwen3 14B · GPU thinking and checking",
+          "body": { "think": true, "temperature": 0.6 },
+          "capabilities": {
+            "tools": true,
+            "reasoning": { "supported": true, "toggle": true },
+            "input": ["text"],
+            "output": ["text"]
+          },
+          "limit": { "context": 8192, "output": 4096 },
+          "variants": [
+            {
+              "id": "thinking",
+              "body": { "think": true, "temperature": 0.6, "max_tokens": 4096 }
+            }
+          ]
+        }
+      }
+    }
+  }
+}
