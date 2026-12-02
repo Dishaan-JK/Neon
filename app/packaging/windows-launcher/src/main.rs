@@ -145,11 +145,14 @@ fn check_embedded_app() -> Result<(), String> {
             ));
         }
     }
-    if !site_assets::ASSETS.iter().any(|(path, contents)| {
+    let has_speech_wasm = site_assets::ASSETS.iter().any(|(path, contents)| {
         path.starts_with("assets/") && path.ends_with(".wasm") && !contents.is_empty()
-    }) {
+    });
+    let has_voice_bank =
+        asset("voice-bank/manifest.json").is_some() && asset("voice-bank/clips.pcm16").is_some();
+    if !has_speech_wasm && !has_voice_bank {
         return Err(
-            "The bundled speech inference runtime is missing. Rebuild the Windows package.".into(),
+            "The bundled local voice runtime is missing. Rebuild the Windows package.".into(),
         );
     }
     Ok(())
