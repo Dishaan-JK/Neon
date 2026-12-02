@@ -2,4 +2,10 @@ windows-launcher/site/
 windows-launcher/site-gzip/
 windows-launcher/src/site_assets.rs
 windows-launcher/target/
-release/
+!release/
+release/*
+!release/NeonFormCoach.exe
+!release/Run-NeonFormCoach.bat
+!release/README.txt
+!release/THIRD_PARTY_NOTICES.md
+!release/SHA256SUMS.txt
