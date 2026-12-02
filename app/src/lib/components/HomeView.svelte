@@ -91,7 +91,7 @@
           <label>Sets<input type="number" min="1" max="20" step="1" bind:value={plannedSets} /></label>
           <label>Reps per set<input type="number" min="1" max="100" step="1" bind:value={repsPerSet} /></label>
         </div>
-        <p class="prescription-note">Kokoro 82M uses a 163 MB FP16 model on compatible GPUs. Otherwise the app uses local device speech for quick counts and cues; q8 CPU inference is only a last fallback.</p>
+        <p class="prescription-note">Rep counts and set prompts use compact local voice clips generated with Kokoro q8 and the af_heart voice. Speech plays immediately without loading a large model on your device.</p>
       </section>
     </div>
 

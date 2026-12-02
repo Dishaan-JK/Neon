@@ -6,7 +6,7 @@ The executable includes the browser app, pose model, and runtime files. On the f
 
 The optional coach chat uses a GGUF model that you import in the app. It is stored in this browser on this PC. The coach model is not required for exercise tracking.
 
-Workout history, profile, imported coach model and downloaded speech assets stay in the browser's local storage. Video is processed in the browser and is not sent to the launcher.
+Workout history, profile, and imported coach model stay in the browser's local storage. Workout voice clips are bundled with the app and play locally. Video is processed in the browser and is not sent to the launcher.
 
 For offline use, the pose tracker works from the bundled files. The first speech-model download and optional coach chat model import require access to their model files. The Windows package does not install GPU drivers; it uses the graphics and runtime capabilities already exposed by the browser.
 

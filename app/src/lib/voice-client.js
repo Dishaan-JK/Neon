@@ -1,15 +1,19 @@
+import { assetPath } from './asset-path.js';
+
+const MANIFEST_URL = 'voice-bank/manifest.json';
+const AUDIO_URL = 'voice-bank/clips.pcm16';
+
 export function createVoiceClient({ onProgress = () => {}, onError = () => {}, onBackend = () => {}, onPlayback = () => {} } = {}) {
-  let worker;
   let context;
   let source;
   let muted = false;
   let disposed = false;
   let epoch = 0;
-  let nextId = 1;
   let playbackQueue = [];
   let playing = false;
   let initialization;
-  let backend = 'wasm';
+  let backend = 'clips';
+  const clips = new Map();
 
   function activateAudio() {
     try {
@@ -30,74 +34,81 @@ export function createVoiceClient({ onProgress = () => {}, onError = () => {}, o
 
   function initialize() {
     if (initialization) return initialization;
-    initialization = new Promise((resolve, reject) => {
-      try {
-        worker = new Worker(new URL('./voice.worker.js', import.meta.url), { type: 'module' });
-      } catch (error) {
-        reject(error);
-        return;
-      }
-      worker.onmessage = ({ data }) => {
-        if (disposed) return;
-        if (data.type === 'progress') {
-          onProgress({ progress: data.progress, stage: data.stage });
-        } else if (data.type === 'ready') {
-          backend = data.backend || 'wasm';
-          const result = { backend, fallbackReason: String(data.fallbackReason || '').slice(0, 180) };
-          onBackend(result);
-          resolve(result);
-        } else if (data.type === 'error') {
-          reject(new Error(data.message));
-        } else if (data.type === 'speech-error') {
-          if (data.epoch === epoch) onError(data.message);
-        } else if (data.type === 'audio') {
-          if (data.epoch !== epoch || muted) return;
-          const samples = new Float32Array(data.samples);
-          const metrics = measureAudio(samples);
-          if (!samples.length) {
-            onError('The voice model returned no audio samples.');
-            return;
-          }
-          if (!Number.isFinite(data.sampleRate) || data.sampleRate <= 0) {
-            onError(`The voice model returned an invalid sample rate (${data.sampleRate}).`);
-            return;
-          }
-          if (metrics.peak < 0.0001) {
-            onError(`The voice model returned ${samples.length} silent audio samples (peak ${metrics.peak.toFixed(4)}).`);
-            return;
-          }
-          playbackQueue.push({ samples, sampleRate: data.sampleRate, metrics });
-          onPlayback({ stage: 'audio-ready', backend, durationSeconds: samples.length / data.sampleRate, ...metrics });
-          void playNext();
-        }
-      };
-      worker.onerror = (event) => reject(new Error(event.message || 'Voice model worker failed.'));
-      worker.postMessage({ type: 'init', systemSpeechAvailable: hasLocalSystemSpeech() });
-    });
+    initialization = loadClipBank();
     return initialization;
   }
 
-  function say(text) {
-    if (!worker || disposed || muted || !text) return;
-    const phrase = String(text);
-    if (backend !== 'webgpu' && speakOnDevice(phrase, onPlayback, onError)) {
-      if (backend !== 'system') {
-        backend = 'system';
-        onBackend({ backend, fallbackReason: '' });
+  async function loadClipBank() {
+    onProgress({ progress: 0.05, stage: 'Loading local voice clips' });
+    const [manifestResponse, audioResponse] = await Promise.all([
+      fetch(assetPath(MANIFEST_URL)),
+      fetch(assetPath(AUDIO_URL)),
+    ]);
+    if (!manifestResponse.ok) throw new Error(`Voice phrase list could not be loaded (${manifestResponse.status}).`);
+    if (!audioResponse.ok) throw new Error(`Voice audio could not be loaded (${audioResponse.status}).`);
+    const [manifest, pcm] = await Promise.all([manifestResponse.json(), audioResponse.arrayBuffer()]);
+    if (disposed) throw new Error('Voice playback was stopped before the clips finished loading.');
+    if (manifest?.schemaVersion !== 1 || manifest?.audioFormat !== 'pcm_s16le' || !manifest.clips) {
+      throw new Error('The local voice clips have an unsupported format. Rebuild or reinstall the app.');
+    }
+    if (!context) throw new Error('Tap the voice control to enable audio playback.');
+
+    const data = new DataView(pcm);
+    const clipEntries = Object.entries(manifest.clips);
+    if (clipEntries.length < 102) throw new Error('The local voice pack is missing workout phrases.');
+    for (let index = 0; index < clipEntries.length; index += 1) {
+      const [phrase, descriptor] = clipEntries[index];
+      const { offsetBytes, byteLength, sampleCount, sampleRate } = descriptor ?? {};
+      if (!Number.isInteger(offsetBytes) || !Number.isInteger(byteLength) || !Number.isInteger(sampleCount) ||
+          !Number.isFinite(sampleRate) || sampleRate <= 0 || byteLength !== sampleCount * 2 ||
+          offsetBytes < 0 || offsetBytes + byteLength > pcm.byteLength) {
+        throw new Error(`The local voice pack has invalid audio for “${phrase}”.`);
       }
+
+      const buffer = context.createBuffer(1, sampleCount, sampleRate);
+      const channel = buffer.getChannelData(0);
+      let peak = 0;
+      let squareSum = 0;
+      for (let sampleIndex = 0; sampleIndex < sampleCount; sampleIndex += 1) {
+        const sample = data.getInt16(offsetBytes + sampleIndex * 2, true) / 32768;
+        channel[sampleIndex] = sample;
+        peak = Math.max(peak, Math.abs(sample));
+        squareSum += sample * sample;
+      }
+      if (peak < 0.0001) throw new Error(`The local voice pack contains silent audio for “${phrase}”.`);
+      clips.set(phrase, {
+        buffer,
+        durationSeconds: sampleCount / sampleRate,
+        peak: Number(peak.toFixed(4)),
+        rms: Number(Math.sqrt(squareSum / sampleCount).toFixed(4)),
+      });
+      if (index % 16 === 15 || index === clipEntries.length - 1) {
+        onProgress({ progress: 0.1 + (0.9 * (index + 1)) / clipEntries.length, stage: `Preparing voice clips · ${index + 1}/${clipEntries.length}` });
+      }
+    }
+
+    const result = { backend, fallbackReason: '' };
+    onBackend(result);
+    onProgress({ progress: 1, stage: 'Local voice clips ready' });
+    return result;
+  }
+
+  function say(text) {
+    if (disposed || muted || !text) return;
+    const phrase = String(text);
+    const clip = clips.get(phrase);
+    if (!clip) {
+      onError(`There is no local voice clip for “${phrase}”.`);
       return;
     }
-    if (backend === 'system') {
-      onError('The local device speech voice is unavailable.');
-      return;
-    }
-    worker.postMessage({ type: 'speak', id: nextId++, epoch, text: phrase });
+    playbackQueue.push({ ...clip, epoch });
+    onPlayback({ stage: 'audio-ready', backend, durationSeconds: clip.durationSeconds, peak: clip.peak, rms: clip.rms });
+    void playNext();
   }
 
   function setMuted(value) {
     muted = Boolean(value);
     if (!muted) return;
-    stopDeviceSpeech();
     epoch += 1;
     playbackQueue = [];
     if (source) {
@@ -107,7 +118,6 @@ export function createVoiceClient({ onProgress = () => {}, onError = () => {}, o
       source = null;
     }
     playing = false;
-    worker?.postMessage({ type: 'cancel', epoch });
   }
 
   async function playNext() {
@@ -117,16 +127,22 @@ export function createVoiceClient({ onProgress = () => {}, onError = () => {}, o
       return;
     }
     const item = playbackQueue.shift();
+    if (item.epoch !== epoch) {
+      void playNext();
+      return;
+    }
     playing = true;
     try {
       if (context.state === 'suspended') await context.resume();
+      if (disposed || muted || item.epoch !== epoch) {
+        playing = false;
+        return;
+      }
       if (context.state !== 'running') {
         throw new Error(`Audio output did not start (audio context is ${context.state}). Tap Test voice to retry.`);
       }
-      const buffer = context.createBuffer(1, item.samples.length, item.sampleRate);
-      buffer.copyToChannel(item.samples, 0);
       source = context.createBufferSource();
-      source.buffer = buffer;
+      source.buffer = item.buffer;
       source.connect(context.destination);
       source.onended = () => {
         onPlayback({ stage: 'finished', backend });
@@ -136,7 +152,7 @@ export function createVoiceClient({ onProgress = () => {}, onError = () => {}, o
         void playNext();
       };
       source.start();
-      onPlayback({ stage: 'started', backend, contextState: context.state, ...item.metrics });
+      onPlayback({ stage: 'started', backend, contextState: context.state, peak: item.peak, rms: item.rms });
     } catch (error) {
       source?.disconnect();
       source = null;
@@ -149,71 +165,17 @@ export function createVoiceClient({ onProgress = () => {}, onError = () => {}, o
   function dispose() {
     if (disposed) return;
     disposed = true;
-    stopDeviceSpeech();
     playbackQueue = [];
+    clips.clear();
     if (source) {
       source.onended = null;
       try { source.stop(); } catch { /* source may already have ended */ }
       source.disconnect();
       source = null;
     }
-    worker?.terminate();
-    worker = undefined;
     if (context && context.state !== 'closed') void context.close();
     context = undefined;
   }
 
   return { activateAudio, initialize, say, setMuted, dispose };
-}
-
-function measureAudio(samples) {
-  let peak = 0;
-  let squareSum = 0;
-  for (let i = 0; i < samples.length; i += 1) {
-    const value = Number.isFinite(samples[i]) ? samples[i] : 0;
-    peak = Math.max(peak, Math.abs(value));
-    squareSum += value * value;
-  }
-  return { peak: Number(peak.toFixed(4)), rms: samples.length ? Number(Math.sqrt(squareSum / samples.length).toFixed(4)) : 0 };
-}
-
-function hasLocalSystemSpeech() {
-  const native = globalThis.NeonNative;
-  if (typeof native?.localSpeechAvailable === 'function') {
-    try { if (native.localSpeechAvailable()) return true; } catch { /* use browser voice fallback */ }
-  }
-  const synthesis = globalThis.speechSynthesis;
-  if (!synthesis || typeof globalThis.SpeechSynthesisUtterance !== 'function') return false;
-  return synthesis.getVoices().some((voice) => voice.localService && /^en(?:[-_]|$)/i.test(voice.lang));
-}
-
-function speakOnDevice(text, onPlayback, onError) {
-  const native = globalThis.NeonNative;
-  if (typeof native?.speakLocal === 'function') {
-    try {
-      if (native.speakLocal(text)) {
-        onPlayback({ stage: 'system-requested', backend: 'system' });
-        return true;
-      }
-    } catch { /* use browser voice fallback */ }
-  }
-  const synthesis = globalThis.speechSynthesis;
-  if (!synthesis || typeof globalThis.SpeechSynthesisUtterance !== 'function') return false;
-  const voice = synthesis.getVoices().find((item) => item.localService && /^en(?:[-_]|$)/i.test(item.lang));
-  if (!voice) return false;
-  const utterance = new SpeechSynthesisUtterance(text);
-  utterance.voice = voice;
-  utterance.lang = voice.lang;
-  utterance.rate = 1.03;
-  utterance.pitch = 1.08;
-  utterance.onstart = () => onPlayback({ stage: 'started', backend: 'system' });
-  utterance.onend = () => onPlayback({ stage: 'finished', backend: 'system' });
-  utterance.onerror = (event) => onError(event.error || 'Device speech could not be played.');
-  synthesis.speak(utterance);
-  return true;
-}
-
-function stopDeviceSpeech() {
-  try { globalThis.NeonNative?.stopLocalSpeech?.(); } catch { /* bridge may be closing */ }
-  try { globalThis.speechSynthesis?.cancel(); } catch { /* browser voice API may be unavailable */ }
 }

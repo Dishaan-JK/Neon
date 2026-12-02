@@ -8,19 +8,20 @@
     "build:web": "node scripts/copy-mediapipe.mjs && node scripts/copy-wllama.mjs && node scripts/build-pose-worker.mjs && vite build",
     "build:android": "npm run build:web && node scripts/sync-android.mjs",
     "dev": "node scripts/copy-mediapipe.mjs && node scripts/copy-wllama.mjs && node scripts/build-pose-worker.mjs && vite --host 0.0.0.0",
+    "generate:voice-bank": "node scripts/generate-voice-bank.mjs",
     "apk:debug": "npm run build:android && cd android && ./gradlew assembleDebug",
     "apk:release": "npm run build:android && cd android && ./gradlew assembleRelease"
   },
   "dependencies": {
-    "@huggingface/transformers": "3.8.1",
     "@mediapipe/tasks-vision": "0.10.14",
     "@wllama/wllama": "^4.0.0",
-    "kokoro-js": "1.2.1",
     "svelte": "^5.0.0"
   },
   "devDependencies": {
+    "@huggingface/transformers": "3.8.1",
     "@sveltejs/vite-plugin-svelte": "^6.0.0",
     "esbuild": "^0.28.2",
+    "kokoro-js": "1.2.1",
     "vite": "^7.0.0"
   },
   "overrides": {

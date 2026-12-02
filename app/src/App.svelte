@@ -221,7 +221,7 @@
     }).catch((error) => {
       if (runId !== sessionRunId || voiceClient !== client) return;
       voiceStatus = 'error';
-      voiceError = error.message || 'Kokoro could not load. Check your connection or continue without voice.';
+      voiceError = error.message || 'Local voice clips could not be loaded. Reinstall the app or continue without voice.';
     });
   }
 
@@ -287,9 +287,9 @@
       },
       onPlayback: (event) => {
         if (runId !== sessionRunId || voiceClient !== client) return;
-        const backendLabel = event.backend === 'webgpu' ? 'GPU' : event.backend === 'system' ? 'device voice' : 'CPU';
+        const backendLabel = event.backend === 'clips' ? 'local voice clips' : event.backend === 'webgpu' ? 'GPU' : event.backend === 'system' ? 'device voice' : 'CPU';
         if (event.stage === 'audio-ready') {
-          voicePlaybackStatus = `Speech generated · ${event.durationSeconds.toFixed(1)} sec · peak ${event.peak}`;
+          voicePlaybackStatus = `Voice clip ready · ${event.durationSeconds.toFixed(1)} sec · peak ${event.peak}`;
         } else if (event.stage === 'started') {
           voicePlaybackStatus = `Audio sent to playback · ${backendLabel}`;
         } else if (event.stage === 'finished') {
@@ -438,7 +438,7 @@
       if (runId !== sessionRunId || voiceClient !== client) return;
       voiceEnabled = false;
       voiceStatus = 'error';
-      voiceError = error.message || 'Voice model could not be loaded.';
+      voiceError = error.message || 'Local voice clips could not be loaded.';
     });
   }
 

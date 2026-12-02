@@ -14,9 +14,9 @@ Open the Vite URL in a modern browser. Camera capture requires HTTPS in deployme
 
 ## Spoken workout voice
 
-Rep and set announcements use Kokoro-82M and the `af_heart` English voice on compatible GPUs, with FP16 ONNX weights (about 163 MB) and WebGPU. If GPU/FP16 is unavailable, the app uses a local Android/browser speech voice for quick counts and cues; q8 ONNX weights (about 92.4 MB) on WebAssembly are a last fallback when no local system voice exists. The model has 82 million parameters; its selected voice data is about 0.5 MB, with tokenizer/config and runtime files downloaded separately. The GPU model plus speech runtime is estimated to stay under 200 MB. The warm `af_heart` voice, 1.02× speed, and light emphasis aim for an upbeat, encouraging delivery without shouting. The optional GGUF coach remains separate and does not count reps or control workout timing.
+Rep and set announcements use a compact local PCM16 phrase bank generated from Kokoro-82M q8 on CPU with the `af_heart` English voice at 1.02× speed. It contains the spoken counts 1–100 and the two set-completion prompts. Count-in uses the same number clips for 3-2-1. The runtime plays these clips directly: it does not download or run a speech model, and audio quality matches Kokoro q8 output apart from transparent 16-bit PCM storage. The optional GGUF coach remains separate and does not count reps or control workout timing.
 
-The first use needs internet to fetch Kokoro's model, voice, and matching ONNX Runtime Web files. Transformers.js and Kokoro cache downloaded model assets in the browser; speech synthesis runs locally. WebGPU is requested with a high-performance preference and uses the browser's platform graphics backend (Vulkan on Linux/Android). When GPU setup fails, a local system voice avoids on-demand model inference delays; the q8 WASM model is only used when there is no local system voice. The live session shows the selected backend and GPU fallback reason. See [Kokoro JS](https://github.com/hexgrad/kokoro/blob/main/kokoro.js/README.md) and the [ONNX model card](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX).
+To regenerate the voice bank, run `npm run generate:voice-bank` from `app/`. The script needs internet access to download the q8 source model once, then synthesizes the fixed phrases on CPU. Set `KOKORO_CACHE_DIR` to choose where the source model is cached. The generated files are written to `app/public/voice-bank/` and bundled with the app; users need no model download or network access for workout speech. See [Kokoro JS](https://github.com/hexgrad/kokoro/blob/main/kokoro.js/README.md) and the [ONNX model card](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX).
 
 ## Build and deploy
 
@@ -25,7 +25,7 @@ cd app
 npm run build
 ```
 
-The static site is emitted to `app/dist/`. It can be hosted on a static HTTPS service. For a path such as `https://example.com/neon/`, set `VITE_BASE_PATH=/neon/` before building. The optional GGUF coach model is selected by the user at runtime and is not included in the website bundle; Kokoro speech weights are downloaded on first use.
+The static site is emitted to `app/dist/`. It can be hosted on a static HTTPS service. For a path such as `https://example.com/neon/`, set `VITE_BASE_PATH=/neon/` before building. The optional GGUF coach model is selected by the user at runtime and is not included in the website bundle; the compact generated phrase bank is bundled locally.
 
 ### Windows executable
 
@@ -36,9 +36,9 @@ cd app
 .\packaging\build-windows.ps1
 ```
 
-The output is `app/packaging/release/NeonFormCoach.exe`. It checks its bundled app/model assets, serves the UI from a private loopback address, and opens the default browser. The stable local address keeps browser profile and workout storage available across launches. Leave the launcher window open while using the app. The browser selects GPU or CPU processing; first use of voice downloads the matching speech assets into browser storage. The optional GGUF coach model is still imported by the user. See [Windows package notes](packaging/WINDOWS-README.txt).
+The output is `app/packaging/release/NeonFormCoach.exe`. It checks its bundled app/model assets, serves the UI from a private loopback address, and opens the default browser. The stable local address keeps browser profile and workout storage available across launches. Leave the launcher window open while using the app. Workout voice clips are bundled and play locally; the optional GGUF coach model is still imported by the user. See [Windows package notes](packaging/WINDOWS-README.txt).
 
-The bundled assets include the MediaPipe pose runtime/model and the Wllama WebAssembly runtime. Kokoro model weights, voice data, and user GGUF weights are not bundled. The browser stores local profile data, workout history, and imported GGUF files in IndexedDB; Kokoro and Transformers.js use browser caches for speech assets. Browser storage can be cleared by the user or evicted by the browser; there is no cloud account or synchronization.
+The bundled assets include the MediaPipe pose runtime/model, the Wllama WebAssembly runtime, and the compact Kokoro-derived voice phrase bank. Kokoro model weights and user GGUF weights are not bundled. The browser stores local profile data, workout history, and imported GGUF files in IndexedDB. Browser storage can be cleared by the user or evicted by the browser; there is no cloud account or synchronization.
 
 ## Local coach model
 
@@ -60,7 +60,7 @@ The Android wrapper and Kotlin/native sources are retained as reference material
 
 - Svelte 5 and Vite for the responsive app UI and static build.
 - MediaPipe Tasks Vision in a Web Worker for pose estimation and exercise tracking.
-- Kokoro-82M with FP16 WebGPU inference and q8 WASM fallback in a Web Worker for spoken counts and set prompts.
+- Kokoro-82M q8 CPU asset generator that creates the bundled PCM16 phrase bank for immediate local spoken counts and set prompts.
 - IndexedDB and Web Crypto for browser-local profile, workouts, and imported GGUF files.
 - Wllama WebAssembly and llama.cpp for optional local GGUF inference in a worker.
 

@@ -77,7 +77,7 @@
           <button class="button primary wide ready-button" on:click={() => dispatch('ready')}>Ready for next set <span>→</span></button>
         {:else if sessionProgress.phase === 'waiting'}
           <div class="voice-loading" role="status">
-            <div><span class="status-dot"></span>{voiceStatus === 'ready' ? `${voiceBackend === 'webgpu' ? 'GPU' : voiceBackend === 'system' ? 'Device' : 'CPU'} voice ready · waiting for camera tracking` : voiceStatus === 'error' ? 'Voice could not load' : voiceStatus === 'off' ? 'Voice is off for this session' : `Loading voice${voiceProgressLabel ? ` · ${voiceProgressLabel}` : ''}${voiceProgress ? ` · ${voiceProgress}%` : ''}`}</div>
+            <div><span class="status-dot"></span>{voiceStatus === 'ready' ? `${voiceBackend === 'clips' ? 'Local' : voiceBackend === 'webgpu' ? 'GPU' : voiceBackend === 'system' ? 'Device' : 'CPU'} voice ready · waiting for camera tracking` : voiceStatus === 'error' ? 'Voice could not load' : voiceStatus === 'off' ? 'Voice is off for this session' : `Loading voice${voiceProgressLabel ? ` · ${voiceProgressLabel}` : ''}${voiceProgress ? ` · ${voiceProgress}%` : ''}`}</div>
             {#if voiceError}<small>{voiceError}</small>{/if}
             {#if voiceStatus === 'loading' || voiceStatus === 'error'}<button class="text-button" on:click={() => dispatch('continueSilent')}>Continue without voice</button>{/if}
           </div>
@@ -98,12 +98,12 @@
       {#if voiceStatus === 'error' && sessionProgress.phase !== 'waiting' && voiceError}<p class="inline-error" role="status">Voice unavailable: {voiceError}</p>{/if}
       {#if voicePlaybackStatus}<p class="voice-playback-status" role="status" aria-live="polite">{voicePlaybackStatus}</p>{/if}
       <div class="monitor-actions">
-        <button class="button secondary voice-toggle" aria-pressed={!voiceEnabled} on:click={() => dispatch('voiceToggle')}>{voiceEnabled ? `Voice on · ${voiceStatus === 'ready' ? (voiceBackend === 'webgpu' ? 'GPU' : voiceBackend === 'system' ? 'Device' : 'CPU') : voiceStatus === 'error' ? 'Unavailable' : 'Loading'} · Mute` : 'Voice off · Unmute'}</button>
+        <button class="button secondary voice-toggle" aria-pressed={!voiceEnabled} on:click={() => dispatch('voiceToggle')}>{voiceEnabled ? `Voice on · ${voiceStatus === 'ready' ? (voiceBackend === 'clips' ? 'Local' : voiceBackend === 'webgpu' ? 'GPU' : voiceBackend === 'system' ? 'Device' : 'CPU') : voiceStatus === 'error' ? 'Unavailable' : 'Loading'} · Mute` : 'Voice off · Unmute'}</button>
         <button class="button secondary" on:click={() => dispatch('voiceTest')} disabled={!voiceEnabled || voiceStatus !== 'ready'}>Test voice</button>
         <button class="button secondary" on:click={() => dispatch('ask')} disabled={coachBusy}>{coachBusy ? 'Thinking…' : '✳  Ask coach'}</button>
         <button class="button finish-button" on:click={() => dispatch('finish')}>Finish session</button>
       </div>
-      <p class="privacy-note centered"><span class="status-dot"></span>{voiceFallbackReason ? `GPU fallback: ${voiceFallbackReason}` : 'Video and speech generation stay on this device.'}</p>
+      <p class="privacy-note centered"><span class="status-dot"></span>{voiceFallbackReason ? `Voice fallback: ${voiceFallbackReason}` : 'Workout video and pre-rendered voice clips stay on this device.'}</p>
     </div>
   </div>
 </main>

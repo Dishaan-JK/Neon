@@ -1,0 +1,724 @@
+{
+  "schemaVersion": 1,
+  "model": "onnx-community/Kokoro-82M-v1.0-ONNX",
+  "sourceDtype": "q8",
+  "voice": "af_heart",
+  "speed": 1.02,
+  "audioFormat": "pcm_s16le",
+  "clips": {
+    "1!": {
+      "offsetBytes": 0,
+      "byteLength": 60000,
+      "sampleCount": 30000,
+      "sampleRate": 24000,
+      "peak": 0.4159
+    },
+    "2!": {
+      "offsetBytes": 60000,
+      "byteLength": 62400,
+      "sampleCount": 31200,
+      "sampleRate": 24000,
+      "peak": 0.4136
+    },
+    "3!": {
+      "offsetBytes": 122400,
+      "byteLength": 63600,
+      "sampleCount": 31800,
+      "sampleRate": 24000,
+      "peak": 0.4742
+    },
+    "4!": {
+      "offsetBytes": 186000,
+      "byteLength": 62400,
+      "sampleCount": 31200,
+      "sampleRate": 24000,
+      "peak": 0.5742
+    },
+    "5!": {
+      "offsetBytes": 248400,
+      "byteLength": 66000,
+      "sampleCount": 33000,
+      "sampleRate": 24000,
+      "peak": 0.6412
+    },
+    "6!": {
+      "offsetBytes": 314400,
+      "byteLength": 62400,
+      "sampleCount": 31200,
+      "sampleRate": 24000,
+      "peak": 0.5998
+    },
+    "7!": {
+      "offsetBytes": 376800,
+      "byteLength": 64800,
+      "sampleCount": 32400,
+      "sampleRate": 24000,
+      "peak": 0.4914
+    },
+    "8!": {
+      "offsetBytes": 441600,
+      "byteLength": 61200,
+      "sampleCount": 30600,
+      "sampleRate": 24000,
+      "peak": 0.6042
+    },
+    "9!": {
+      "offsetBytes": 502800,
+      "byteLength": 64800,
+      "sampleCount": 32400,
+      "sampleRate": 24000,
+      "peak": 0.4125
+    },
+    "10!": {
+      "offsetBytes": 567600,
+      "byteLength": 60000,
+      "sampleCount": 30000,
+      "sampleRate": 24000,
+      "peak": 0.4159
+    },
+    "11!": {
+      "offsetBytes": 627600,
+      "byteLength": 67200,
+      "sampleCount": 33600,
+      "sampleRate": 24000,
+      "peak": 0.4411
+    },
+    "12!": {
+      "offsetBytes": 694800,
+      "byteLength": 64800,
+      "sampleCount": 32400,
+      "sampleRate": 24000,
+      "peak": 0.5306
+    },
+    "13!": {
+      "offsetBytes": 759600,
+      "byteLength": 70800,
+      "sampleCount": 35400,
+      "sampleRate": 24000,
+      "peak": 0.5291
+    },
+    "14!": {
+      "offsetBytes": 830400,
+      "byteLength": 69600,
+      "sampleCount": 34800,
+      "sampleRate": 24000,
+      "peak": 0.6183
+    },
+    "15!": {
+      "offsetBytes": 900000,
+      "byteLength": 70800,
+      "sampleCount": 35400,
+      "sampleRate": 24000,
+      "peak": 0.6254
+    },
+    "16!": {
+      "offsetBytes": 970800,
+      "byteLength": 73200,
+      "sampleCount": 36600,
+      "sampleRate": 24000,
+      "peak": 0.6063
+    },
+    "17!": {
+      "offsetBytes": 1044000,
+      "byteLength": 78000,
+      "sampleCount": 39000,
+      "sampleRate": 24000,
+      "peak": 0.5874
+    },
+    "18!": {
+      "offsetBytes": 1122000,
+      "byteLength": 69600,
+      "sampleCount": 34800,
+      "sampleRate": 24000,
+      "peak": 0.7508
+    },
+    "19!": {
+      "offsetBytes": 1191600,
+      "byteLength": 73200,
+      "sampleCount": 36600,
+      "sampleRate": 24000,
+      "peak": 0.563
+    },
+    "20!": {
+      "offsetBytes": 1264800,
+      "byteLength": 70800,
+      "sampleCount": 35400,
+      "sampleRate": 24000,
+      "peak": 0.6516
+    },
+    "21!": {
+      "offsetBytes": 1335600,
+      "byteLength": 73200,
+      "sampleCount": 36600,
+      "sampleRate": 24000,
+      "peak": 0.4847
+    },
+    "22!": {
+      "offsetBytes": 1408800,
+      "byteLength": 75600,
+      "sampleCount": 37800,
+      "sampleRate": 24000,
+      "peak": 0.5497
+    },
+    "23!": {
+      "offsetBytes": 1484400,
+      "byteLength": 75600,
+      "sampleCount": 37800,
+      "sampleRate": 24000,
+      "peak": 0.5635
+    },
+    "24!": {
+      "offsetBytes": 1560000,
+      "byteLength": 74400,
+      "sampleCount": 37200,
+      "sampleRate": 24000,
+      "peak": 0.5014
+    },
+    "25!": {
+      "offsetBytes": 1634400,
+      "byteLength": 74400,
+      "sampleCount": 37200,
+      "sampleRate": 24000,
+      "peak": 0.4846
+    },
+    "26!": {
+      "offsetBytes": 1708800,
+      "byteLength": 74400,
+      "sampleCount": 37200,
+      "sampleRate": 24000,
+      "peak": 0.5891
+    },
+    "27!": {
+      "offsetBytes": 1783200,
+      "byteLength": 74400,
+      "sampleCount": 37200,
+      "sampleRate": 24000,
+      "peak": 0.4423
+    },
+    "28!": {
+      "offsetBytes": 1857600,
+      "byteLength": 73200,
+      "sampleCount": 36600,
+      "sampleRate": 24000,
+      "peak": 0.471
+    },
+    "29!": {
+      "offsetBytes": 1930800,
+      "byteLength": 73200,
+      "sampleCount": 36600,
+      "sampleRate": 24000,
+      "peak": 0.4505
+    },
+    "30!": {
+      "offsetBytes": 2004000,
+      "byteLength": 66000,
+      "sampleCount": 33000,
+      "sampleRate": 24000,
+      "peak": 0.549
+    },
+    "31!": {
+      "offsetBytes": 2070000,
+      "byteLength": 70800,
+      "sampleCount": 35400,
+      "sampleRate": 24000,
+      "peak": 0.3767
+    },
+    "32!": {
+      "offsetBytes": 2140800,
+      "byteLength": 72000,
+      "sampleCount": 36000,
+      "sampleRate": 24000,
+      "peak": 0.4854
+    },
+    "33!": {
+      "offsetBytes": 2212800,
+      "byteLength": 73200,
+      "sampleCount": 36600,
+      "sampleRate": 24000,
+      "peak": 0.5477
+    },
+    "34!": {
+      "offsetBytes": 2286000,
+      "byteLength": 74400,
+      "sampleCount": 37200,
+      "sampleRate": 24000,
+      "peak": 0.4158
+    },
+    "35!": {
+      "offsetBytes": 2360400,
+      "byteLength": 74400,
+      "sampleCount": 37200,
+      "sampleRate": 24000,
+      "peak": 0.4686
+    },
+    "36!": {
+      "offsetBytes": 2434800,
+      "byteLength": 74400,
+      "sampleCount": 37200,
+      "sampleRate": 24000,
+      "peak": 0.509
+    },
+    "37!": {
+      "offsetBytes": 2509200,
+      "byteLength": 74400,
+      "sampleCount": 37200,
+      "sampleRate": 24000,
+      "peak": 0.4042
+    },
+    "38!": {
+      "offsetBytes": 2583600,
+      "byteLength": 70800,
+      "sampleCount": 35400,
+      "sampleRate": 24000,
+      "peak": 0.4966
+    },
+    "39!": {
+      "offsetBytes": 2654400,
+      "byteLength": 73200,
+      "sampleCount": 36600,
+      "sampleRate": 24000,
+      "peak": 0.3894
+    },
+    "40!": {
+      "offsetBytes": 2727600,
+      "byteLength": 66000,
+      "sampleCount": 33000,
+      "sampleRate": 24000,
+      "peak": 0.5623
+    },
+    "41!": {
+      "offsetBytes": 2793600,
+      "byteLength": 72000,
+      "sampleCount": 36000,
+      "sampleRate": 24000,
+      "peak": 0.4689
+    },
+    "42!": {
+      "offsetBytes": 2865600,
+      "byteLength": 73200,
+      "sampleCount": 36600,
+      "sampleRate": 24000,
+      "peak": 0.5648
+    },
+    "43!": {
+      "offsetBytes": 2938800,
+      "byteLength": 74400,
+      "sampleCount": 37200,
+      "sampleRate": 24000,
+      "peak": 0.5845
+    },
+    "44!": {
+      "offsetBytes": 3013200,
+      "byteLength": 74400,
+      "sampleCount": 37200,
+      "sampleRate": 24000,
+      "peak": 0.4526
+    },
+    "45!": {
+      "offsetBytes": 3087600,
+      "byteLength": 74400,
+      "sampleCount": 37200,
+      "sampleRate": 24000,
+      "peak": 0.4919
+    },
+    "46!": {
+      "offsetBytes": 3162000,
+      "byteLength": 76800,
+      "sampleCount": 38400,
+      "sampleRate": 24000,
+      "peak": 0.5323
+    },
+    "47!": {
+      "offsetBytes": 3238800,
+      "byteLength": 76800,
+      "sampleCount": 38400,
+      "sampleRate": 24000,
+      "peak": 0.4517
+    },
+    "48!": {
+      "offsetBytes": 3315600,
+      "byteLength": 70800,
+      "sampleCount": 35400,
+      "sampleRate": 24000,
+      "peak": 0.5182
+    },
+    "49!": {
+      "offsetBytes": 3386400,
+      "byteLength": 74400,
+      "sampleCount": 37200,
+      "sampleRate": 24000,
+      "peak": 0.5147
+    },
+    "50!": {
+      "offsetBytes": 3460800,
+      "byteLength": 67200,
+      "sampleCount": 33600,
+      "sampleRate": 24000,
+      "peak": 0.566
+    },
+    "51!": {
+      "offsetBytes": 3528000,
+      "byteLength": 72000,
+      "sampleCount": 36000,
+      "sampleRate": 24000,
+      "peak": 0.5481
+    },
+    "52!": {
+      "offsetBytes": 3600000,
+      "byteLength": 75600,
+      "sampleCount": 37800,
+      "sampleRate": 24000,
+      "peak": 0.5831
+    },
+    "53!": {
+      "offsetBytes": 3675600,
+      "byteLength": 75600,
+      "sampleCount": 37800,
+      "sampleRate": 24000,
+      "peak": 0.532
+    },
+    "54!": {
+      "offsetBytes": 3751200,
+      "byteLength": 74400,
+      "sampleCount": 37200,
+      "sampleRate": 24000,
+      "peak": 0.5312
+    },
+    "55!": {
+      "offsetBytes": 3825600,
+      "byteLength": 76800,
+      "sampleCount": 38400,
+      "sampleRate": 24000,
+      "peak": 0.5929
+    },
+    "56!": {
+      "offsetBytes": 3902400,
+      "byteLength": 76800,
+      "sampleCount": 38400,
+      "sampleRate": 24000,
+      "peak": 0.5918
+    },
+    "57!": {
+      "offsetBytes": 3979200,
+      "byteLength": 79200,
+      "sampleCount": 39600,
+      "sampleRate": 24000,
+      "peak": 0.5462
+    },
+    "58!": {
+      "offsetBytes": 4058400,
+      "byteLength": 73200,
+      "sampleCount": 36600,
+      "sampleRate": 24000,
+      "peak": 0.5088
+    },
+    "59!": {
+      "offsetBytes": 4131600,
+      "byteLength": 75600,
+      "sampleCount": 37800,
+      "sampleRate": 24000,
+      "peak": 0.5351
+    },
+    "60!": {
+      "offsetBytes": 4207200,
+      "byteLength": 70800,
+      "sampleCount": 35400,
+      "sampleRate": 24000,
+      "peak": 0.7036
+    },
+    "61!": {
+      "offsetBytes": 4278000,
+      "byteLength": 74400,
+      "sampleCount": 37200,
+      "sampleRate": 24000,
+      "peak": 0.6215
+    },
+    "62!": {
+      "offsetBytes": 4352400,
+      "byteLength": 75600,
+      "sampleCount": 37800,
+      "sampleRate": 24000,
+      "peak": 0.6478
+    },
+    "63!": {
+      "offsetBytes": 4428000,
+      "byteLength": 78000,
+      "sampleCount": 39000,
+      "sampleRate": 24000,
+      "peak": 0.6709
+    },
+    "64!": {
+      "offsetBytes": 4506000,
+      "byteLength": 76800,
+      "sampleCount": 38400,
+      "sampleRate": 24000,
+      "peak": 0.5797
+    },
+    "65!": {
+      "offsetBytes": 4582800,
+      "byteLength": 80400,
+      "sampleCount": 40200,
+      "sampleRate": 24000,
+      "peak": 0.5577
+    },
+    "66!": {
+      "offsetBytes": 4663200,
+      "byteLength": 79200,
+      "sampleCount": 39600,
+      "sampleRate": 24000,
+      "peak": 0.6577
+    },
+    "67!": {
+      "offsetBytes": 4742400,
+      "byteLength": 79200,
+      "sampleCount": 39600,
+      "sampleRate": 24000,
+      "peak": 0.6227
+    },
+    "68!": {
+      "offsetBytes": 4821600,
+      "byteLength": 75600,
+      "sampleCount": 37800,
+      "sampleRate": 24000,
+      "peak": 0.6826
+    },
+    "69!": {
+      "offsetBytes": 4897200,
+      "byteLength": 76800,
+      "sampleCount": 38400,
+      "sampleRate": 24000,
+      "peak": 0.5808
+    },
+    "70!": {
+      "offsetBytes": 4974000,
+      "byteLength": 72000,
+      "sampleCount": 36000,
+      "sampleRate": 24000,
+      "peak": 0.6159
+    },
+    "71!": {
+      "offsetBytes": 5046000,
+      "byteLength": 74400,
+      "sampleCount": 37200,
+      "sampleRate": 24000,
+      "peak": 0.5035
+    },
+    "72!": {
+      "offsetBytes": 5120400,
+      "byteLength": 73200,
+      "sampleCount": 36600,
+      "sampleRate": 24000,
+      "peak": 0.6441
+    },
+    "73!": {
+      "offsetBytes": 5193600,
+      "byteLength": 76800,
+      "sampleCount": 38400,
+      "sampleRate": 24000,
+      "peak": 0.6047
+    },
+    "74!": {
+      "offsetBytes": 5270400,
+      "byteLength": 74400,
+      "sampleCount": 37200,
+      "sampleRate": 24000,
+      "peak": 0.4779
+    },
+    "75!": {
+      "offsetBytes": 5344800,
+      "byteLength": 76800,
+      "sampleCount": 38400,
+      "sampleRate": 24000,
+      "peak": 0.4962
+    },
+    "76!": {
+      "offsetBytes": 5421600,
+      "byteLength": 76800,
+      "sampleCount": 38400,
+      "sampleRate": 24000,
+      "peak": 0.5643
+    },
+    "77!": {
+      "offsetBytes": 5498400,
+      "byteLength": 78000,
+      "sampleCount": 39000,
+      "sampleRate": 24000,
+      "peak": 0.4847
+    },
+    "78!": {
+      "offsetBytes": 5576400,
+      "byteLength": 75600,
+      "sampleCount": 37800,
+      "sampleRate": 24000,
+      "peak": 0.5976
+    },
+    "79!": {
+      "offsetBytes": 5652000,
+      "byteLength": 75600,
+      "sampleCount": 37800,
+      "sampleRate": 24000,
+      "peak": 0.5525
+    },
+    "80!": {
+      "offsetBytes": 5727600,
+      "byteLength": 67200,
+      "sampleCount": 33600,
+      "sampleRate": 24000,
+      "peak": 0.6959
+    },
+    "81!": {
+      "offsetBytes": 5794800,
+      "byteLength": 72000,
+      "sampleCount": 36000,
+      "sampleRate": 24000,
+      "peak": 0.4567
+    },
+    "82!": {
+      "offsetBytes": 5866800,
+      "byteLength": 73200,
+      "sampleCount": 36600,
+      "sampleRate": 24000,
+      "peak": 0.5222
+    },
+    "83!": {
+      "offsetBytes": 5940000,
+      "byteLength": 76800,
+      "sampleCount": 38400,
+      "sampleRate": 24000,
+      "peak": 0.5206
+    },
+    "84!": {
+      "offsetBytes": 6016800,
+      "byteLength": 73200,
+      "sampleCount": 36600,
+      "sampleRate": 24000,
+      "peak": 0.4599
+    },
+    "85!": {
+      "offsetBytes": 6090000,
+      "byteLength": 74400,
+      "sampleCount": 37200,
+      "sampleRate": 24000,
+      "peak": 0.5477
+    },
+    "86!": {
+      "offsetBytes": 6164400,
+      "byteLength": 75600,
+      "sampleCount": 37800,
+      "sampleRate": 24000,
+      "peak": 0.4596
+    },
+    "87!": {
+      "offsetBytes": 6240000,
+      "byteLength": 75600,
+      "sampleCount": 37800,
+      "sampleRate": 24000,
+      "peak": 0.4825
+    },
+    "88!": {
+      "offsetBytes": 6315600,
+      "byteLength": 74400,
+      "sampleCount": 37200,
+      "sampleRate": 24000,
+      "peak": 0.5882
+    },
+    "89!": {
+      "offsetBytes": 6390000,
+      "byteLength": 74400,
+      "sampleCount": 37200,
+      "sampleRate": 24000,
+      "peak": 0.4291
+    },
+    "90!": {
+      "offsetBytes": 6464400,
+      "byteLength": 69600,
+      "sampleCount": 34800,
+      "sampleRate": 24000,
+      "peak": 0.527
+    },
+    "91!": {
+      "offsetBytes": 6534000,
+      "byteLength": 75600,
+      "sampleCount": 37800,
+      "sampleRate": 24000,
+      "peak": 0.4048
+    },
+    "92!": {
+      "offsetBytes": 6609600,
+      "byteLength": 76800,
+      "sampleCount": 38400,
+      "sampleRate": 24000,
+      "peak": 0.5424
+    },
+    "93!": {
+      "offsetBytes": 6686400,
+      "byteLength": 78000,
+      "sampleCount": 39000,
+      "sampleRate": 24000,
+      "peak": 0.5102
+    },
+    "94!": {
+      "offsetBytes": 6764400,
+      "byteLength": 75600,
+      "sampleCount": 37800,
+      "sampleRate": 24000,
+      "peak": 0.4287
+    },
+    "95!": {
+      "offsetBytes": 6840000,
+      "byteLength": 78000,
+      "sampleCount": 39000,
+      "sampleRate": 24000,
+      "peak": 0.5726
+    },
+    "96!": {
+      "offsetBytes": 6918000,
+      "byteLength": 79200,
+      "sampleCount": 39600,
+      "sampleRate": 24000,
+      "peak": 0.4702
+    },
+    "97!": {
+      "offsetBytes": 6997200,
+      "byteLength": 78000,
+      "sampleCount": 39000,
+      "sampleRate": 24000,
+      "peak": 0.4245
+    },
+    "98!": {
+      "offsetBytes": 7075200,
+      "byteLength": 74400,
+      "sampleCount": 37200,
+      "sampleRate": 24000,
+      "peak": 0.4617
+    },
+    "99!": {
+      "offsetBytes": 7149600,
+      "byteLength": 76800,
+      "sampleCount": 38400,
+      "sampleRate": 24000,
+      "peak": 0.3677
+    },
+    "100!": {
+      "offsetBytes": 7226400,
+      "byteLength": 75600,
+      "sampleCount": 37800,
+      "sampleRate": 24000,
+      "peak": 0.5087
+    },
+    "Set complete! Take a break for 30 seconds. Great work!": {
+      "offsetBytes": 7302000,
+      "byteLength": 184800,
+      "sampleCount": 92400,
+      "sampleRate": 24000,
+      "peak": 0.6294
+    },
+    "Set complete! Workout complete. Great work!": {
+      "offsetBytes": 7486800,
+      "byteLength": 152400,
+      "sampleCount": 76200,
+      "sampleRate": 24000,
+      "peak": 0.5287
+    }
+  }
+}
